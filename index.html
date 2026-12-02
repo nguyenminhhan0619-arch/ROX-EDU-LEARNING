@@ -522,7 +522,10 @@
                     const response = await fetch(`${appsScriptUrl}${joiner}action=lookup&q=${encodeURIComponent(q)}`, { redirect: 'follow' });
                     res = await response.json();
                 } catch (error) {
-                    res = { status: 'ERROR', message: 'Không kết nối được hệ thống, vui lòng thử lại.' };
+                    res = { status: 'ERROR', message: `Không kết nối được hệ thống. Hãy kiểm tra mạng, hoặc link Apps Script chưa đúng/chưa triển khai bản mới. (Link đang dùng: ...${appsScriptUrl.slice(-14)})` };
+                }
+                if (res && res.status === undefined && (res.students !== undefined || res.attendance !== undefined)) {
+                    res = { status: 'ERROR', message: `Link Apps Script này vẫn đang chạy BẢN CŨ (chưa có tra cứu an toàn). Hãy dán Code.gs mới rồi Triển khai > Quản lý bản triển khai > Phiên bản mới. (Link đang dùng: ...${appsScriptUrl.slice(-14)})` };
                 }
                 setLookupLoading(false);
                 setHasSearched(true);

@@ -144,7 +144,7 @@
             const [lookupError, setLookupError] = useState('');
             const [lookupLoading, setLookupLoading] = useState(false);
 
-            const [appsScriptUrl, setAppsScriptUrl] = useState(() => localStorage.getItem('ROX_APPS_SCRIPT_URL') || DEFAULT_APPS_SCRIPT_URL);
+            const [appsScriptUrl, setAppsScriptUrl] = useState(() => localStorage.getItem('ROX_APPS_SCRIPT_URL_V2') || DEFAULT_APPS_SCRIPT_URL);
             const [isLoadingCloud, setIsLoadingCloud] = useState(false);
             const [toast, setToast] = useState(null);
 
@@ -211,7 +211,11 @@
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                         body: JSON.stringify(body)
                     });
-                    return await response.json();
+                    const data = await response.json();
+                    if (data && data.status === 'SUCCESS') {
+                        return { status: 'ERROR', code: 'OLD_SCRIPT', message: `Link Apps Script này vẫn đang chạy BẢN CŨ nên chưa kiểm tra được PIN. Hãy dán Code.gs mới rồi Triển khai > Quản lý bản triển khai > Phiên bản mới. (Link đang dùng: ...${appsScriptUrl.slice(-14)})` };
+                    }
+                    return data;
                 } catch (error) {
                     console.error("Lỗi kết nối:", error);
                     return { status: 'ERROR', code: 'NETWORK', message: 'Không kết nối được Google Sheets!' };
@@ -422,8 +426,9 @@
                         else if (rec.status === 'A') absent++;
                         else unrecorded++;
 
-                        if (rec.score && !isNaN(rec.score)) {
-                            scoreSum += parseFloat(rec.score);
+                        const sc = parseFloat(String(rec.score).replace(',', '.'));
+                        if (rec.score && !isNaN(sc)) {
+                            scoreSum += sc;
                             scoreCount++;
                         }
                     } else {
@@ -585,8 +590,8 @@
                 e.preventDefault();
                 const { studentId, course, session, status, hw, score, note } = editingCell;
                 const cleanScore = score.trim().replace(',', '.');
-                if (cleanScore && isNaN(Number(cleanScore))) {
-                    showToast("Điểm phải là số!", "error");
+                if (cleanScore && !/^\d+([.,]\d+)?(\/\d*)?$/.test(cleanScore)) {
+                    showToast("Điểm phải là số, ví dụ 8,5 hoặc 9/10!", "error");
                     return;
                 }
                 const key = `${studentId}_${course}_Buổi_${session}`;
@@ -1446,7 +1451,7 @@
                                 <input type="text" value={appsScriptUrl} onChange={(e) => setAppsScriptUrl(e.target.value)} placeholder="https://script.google.com/macros/s/.../exec" className="w-full px-3.5 py-2 border rounded-xl font-mono text-xs" />
                                 <div className="flex justify-end space-x-2 pt-2">
                                     <button onClick={() => setIsAppsScriptModalOpen(false)} className="px-4 py-2 bg-slate-100 rounded-xl">Hủy</button>
-                                    <button onClick={() => { try { localStorage.setItem('ROX_APPS_SCRIPT_URL', appsScriptUrl.trim()); } catch (e) {} setIsAppsScriptModalOpen(false); handleLogoutToStudent(); showToast('Đã lưu link. Hãy đăng nhập lại.'); }} className="px-5 py-2 bg-red-600 text-white rounded-xl font-bold">Lưu & Tải</button>
+                                    <button onClick={() => { try { localStorage.setItem('ROX_APPS_SCRIPT_URL_V2', appsScriptUrl.trim()); } catch (e) {} setIsAppsScriptModalOpen(false); handleLogoutToStudent(); showToast('Đã lưu link. Hãy đăng nhập lại.'); }} className="px-5 py-2 bg-red-600 text-white rounded-xl font-bold">Lưu & Tải</button>
                                 </div>
                             </div>
                         </div>

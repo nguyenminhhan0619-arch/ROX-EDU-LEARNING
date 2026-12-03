@@ -555,7 +555,14 @@
                 const newest = all.length ? all[all.length - 1] : null;
                 const fullyPaid = all.filter(n => nums[n].every(r => r.paid) && n !== newest);
                 const cols = showOldPaid ? all : all.filter(n => !fullyPaid.includes(n));
-                return { rows, cols, hidden: fullyPaid.length };
+                const info = {};
+                all.forEach(n => {
+                    const withSched = nums[n].find(r => r.schedule);
+                    const parts = withSched ? String(withSched.schedule).split(' - ') : [];
+                    const short = (iso) => iso ? toVNDate(iso).replace(/^(\d{2}\/\d{2}\/)\d{2}(\d{2})$/, '$1$2') : '';
+                    info[n] = { start: short(parseVNDate(parts[0])), end: short(parts.length > 1 ? parseVNDate(parts[1]) : '') };
+                });
+                return { rows, cols, hidden: fullyPaid.length, info };
             }, [feeStudents, feeTab, showOldPaid]);
 
             const checkReport = useMemo(() => {
@@ -597,6 +604,17 @@
                 applyPaid([{ id: editPaid.id, course: editPaid.course, paid: !undo, payDate: editPaid.date }]);
                 showToast(undo ? `Đã chuyển ${editPaid.name} (${editPaid.course}) về CHƯA ĐÓNG` : `Đã sửa ngày đóng thành ${toVNDate(editPaid.date)}`);
                 setEditPaid(null);
+            };
+
+            const normalizeCourseNames = async () => {
+                if (!confirm('Đổi tên các khóa về dạng L12A-Khóa 3 ở cả 3 tab (HocPhi, DiemDanh, NgayHoc)? Hệ thống tự sao lưu các tab trước khi đổi.')) return;
+                const res = await callServer({ action: 'NORMALIZE_COURSES', token: adminToken });
+                if (res.status === 'OK') {
+                    await loadStaffData(adminToken);
+                    showToast(res.renamed ? `Đã chuẩn hóa ${res.renamed} ô tên khóa${res.duplicates ? `. Chú ý: có ${res.duplicates} dòng bị trùng, hãy kiểm tra` : ''}.` : 'Tên khóa đã chuẩn, không cần đổi.');
+                } else if (res.code === 'BAD_ACTION') {
+                    showToast('Cần dán Code.gs bản mới vào Apps Script rồi mới dùng được nút này (hoặc chạy hàm chuanHoaTenKhoa trong Apps Script).', 'error');
+                } else handleServerError(res);
             };
 
             const copyText = async (text) => {
@@ -1157,11 +1175,12 @@
                                                     )}
                                                     {checkReport.oddNames.length > 0 && (
                                                         <div><p className="font-extrabold text-amber-700">Tên khóa chưa theo mẫu "L12A-Khóa 3" ({checkReport.oddNames.length}):</p>
-                                                            <p>{checkReport.oddNames.join(' · ')}</p></div>
+                                                            <p>{checkReport.oddNames.join(' · ')}</p>
+                                                            <button onClick={normalizeCourseNames} className="mt-2 px-3 py-1.5 bg-red-600 text-white rounded-xl font-bold" data-testid="normalize-btn">Chuẩn hóa tên khóa ngay (tự sao lưu)</button></div>
                                                     )}
                                                 </>
                                             )}
-                                            <p className="text-slate-500">Muốn đưa các cột học phí trong Sheet về chuẩn: chạy hàm <b>chuanHoaHocPhi</b> trong Apps Script (có tự sao lưu).</p>
+                                            <p className="text-slate-500">Cột học phí trong Sheet bị lệch: chạy hàm <b>chuanHoaHocPhi</b> trong Apps Script (tự sao lưu). Tên khóa không theo mẫu: bấm nút đỏ ở trên.</p>
                                         </div>
                                     )}
                                 </div>
@@ -1196,11 +1215,17 @@
                                             </div>
                                         )}
                                         <div className="overflow-x-auto custom-scrollbar">
-                                            <table className="fee-table text-sm" style={{ minWidth: 260 + feeMatrix.cols.length * 100 + 84 }}>
+                                            <table className="fee-table text-sm" style={{ minWidth: 260 + feeMatrix.cols.length * 116 + 84 }}>
                                                 <thead>
                                                     <tr>
                                                         <th>Học sinh</th>
-                                                        {feeMatrix.cols.map(n => <th key={n} className="text-xs">Khóa {n}</th>)}
+                                                        {feeMatrix.cols.map(n => (
+                                                            <th key={n} className="text-xs">
+                                                                <div className="text-sm">Khóa {n}</div>
+                                                                {feeMatrix.info[n].start && <div className="text-[11px] font-medium text-slate-600 mt-0.5">từ {feeMatrix.info[n].start}</div>}
+                                                                {feeMatrix.info[n].end && <div className="text-[11px] font-medium text-slate-600">đến {feeMatrix.info[n].end}</div>}
+                                                            </th>
+                                                        ))}
                                                         <th className="text-xs">Nhắc</th>
                                                     </tr>
                                                 </thead>

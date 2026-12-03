@@ -1,7 +1,7 @@
 // ==========================================
 // 1. LINK WEB APP GOOGLE APPS SCRIPT CỦA BẠN
 // ==========================================
-const SCRIPT_URL = "https://script.google.com/macros/s/AKfycby3yQQ9TwxRiquO8snI7t4M82-dHRKMQLgjOpMRBxKnUCUGsj4uoAYOICsMrd4huqvn/exec";
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyd-GOjG3QWIyySHqEpWPHBF4wiytc7wRClcVrFeRrhysCNMYs4O2QEGj71RVNRJU5Z/exec";
 
 // Biến lưu trữ dữ liệu tải về từ Google Sheet
 let globalData = {

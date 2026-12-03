@@ -26,10 +26,17 @@
         .fixed > div.bg-white { border:2.5px solid #1f1720; box-shadow:6px 6px 0 #1f1720; max-height:92vh; overflow-y:auto; }
         .fixed button:has(> .fa-xmark) { border:0; box-shadow:none; }
         .rox-gradient { border-bottom:3px solid #1f1720; }
-        .att-table th, .att-table td { border:1px solid #fecaca; padding:10px; text-align:center; min-width:76px; }
-        .att-table th:first-child, .att-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; min-width:170px; }
+        .att-table { width:auto; }
+        .att-table th, .att-table td { box-sizing:border-box; }
+        .att-table th, .att-table td { border:1px solid #fecaca; padding:4px 3px; text-align:center; width:54px; min-width:54px; }
+        .att-table th:first-child, .att-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; width:132px; min-width:110px; max-width:140px; padding:4px 8px; }
         .att-table thead th, .att-table tfoot td, .att-table thead th:first-child, .att-table tfoot td:first-child { background:#ffeceb; }
-        main .att-mark { width:42px; height:42px; border-radius:12px; color:#fff; font-size:17px; font-weight:800; }
+        .att-table td:first-child b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:1.2; }
+        main .att-mark { width:34px; height:34px; border-radius:10px; color:#fff; font-size:15px; font-weight:800; }
+        .fee-table th, .fee-table td { border:1px solid #fecaca; padding:4px; text-align:center; }
+        .fee-table th:first-child, .fee-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; min-width:150px; padding:4px 8px; }
+        .fee-table thead th, .fee-table thead th:first-child { background:#ffeceb; }
+        main .fee-cell { min-width:62px; padding:3px 6px; border-radius:10px; font-size:11px; font-weight:800; line-height:1.15; }
     </style>
 </head>
 <body class="bg-rose-50/40 min-h-screen text-slate-800 flex flex-col">
@@ -96,6 +103,23 @@
             if (!val) return 0;
             return Number(String(val).replace(/[^0-9]/g, '')) || 0;
         };
+        // Lớp lấy từ mã khóa (L12A-Khóa 3 -> 12A) để không bị lệch khi Sheet ghi sai cột Lớp
+        const classFromCourse = (course) => {
+            const m = String(course || '').trim().match(/^L(\d{2}[A-Za-z]?)\s*[-–]/);
+            return m ? m[1].toUpperCase() : '';
+        };
+        const courseNumber = (course) => {
+            const m = String(course || '').match(/(\d+)\s*$/);
+            return m ? Number(m[1]) : 0;
+        };
+        const compareClass = (a, b) => {
+            const pa = String(a).match(/^(\d+)(.*)$/) || [0, 0, a], pb = String(b).match(/^(\d+)(.*)$/) || [0, 0, b];
+            return (Number(pa[1]) - Number(pb[1])) || String(pa[2]).localeCompare(String(pb[2]));
+        };
+        const todayISO = () => {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        };
         const normalizeStudents = (list) => (Array.isArray(list) ? list : []).map(st => {
             const total = cleanNum(st.totalFee) || 650000;
             const paid = cleanNum(st.paidFee);
@@ -108,7 +132,8 @@
                 id: String(st.id || '').trim(),
                 name: String(st.name || '').trim(),
                 course: String(st.course || '').trim(),
-                class: String(st.class || '').trim(),
+                rawClass: String(st.class || '').trim(),
+                class: classFromCourse(st.course) || String(st.class || '').trim(),
                 totalFee: total, paidFee: finalPaid, debtFee: finalDebt,
                 status: finalDebt <= 0 ? "Đã hoàn thành" : "Chưa đóng"
             };
@@ -188,6 +213,14 @@
             const [newStudentSchedule, setNewStudentSchedule] = useState('16/08/2026 - 14/09/2026 (8 buổi)');
 
             const [isAppsScriptModalOpen, setIsAppsScriptModalOpen] = useState(false);
+
+            // Trang học phí (chỉ có 2 trạng thái: đã đóng / chưa đóng, kèm ngày đóng)
+            const [feeTab, setFeeTab] = useState('ALL');
+            const [showOldPaid, setShowOldPaid] = useState(false);
+            const [payDialog, setPayDialog] = useState(null);   // { id, name, course, picked:[course], date }
+            const [editPaid, setEditPaid] = useState(null);     // { id, name, course, date }
+            const [showCheck, setShowCheck] = useState(false);
+            const [lastBulk, setLastBulk] = useState(null);
 
             // Xóa dữ liệu học sinh cũ còn lưu trong trình duyệt từ các phiên bản trước
             useEffect(() => {
@@ -349,9 +382,15 @@
             }, [students]);
 
             const classOptions = useMemo(() => {
-                const classes = new Set(aggregatedStudents.map(s => s.class).filter(Boolean));
-                return ['ALL', ...Array.from(classes)];
-            }, [aggregatedStudents]);
+                const classes = new Set(aggregatedStudents.flatMap(s => s.courses.map(c => c.class)).filter(Boolean));
+                customCourses.forEach(c => c.className && classes.add(c.className));
+                return ['ALL', ...Array.from(classes).sort(compareClass)];
+            }, [aggregatedStudents, customCourses]);
+
+            useEffect(() => {
+                const real = classOptions.filter(c => c !== 'ALL');
+                if (real.length && !real.includes(attendanceClassFilter)) setAttendanceClassFilter(real[0]);
+            }, [classOptions]);
 
             const classStats = useMemo(() => {
                 const list = classOptions.filter(c => c !== 'ALL');
@@ -373,13 +412,13 @@
 
             const availableCoursesForAttendance = useMemo(() => {
                 const courseSet = new Set();
-                students.filter(st => st.class === attendanceClassFilter || st.class.startsWith(attendanceClassFilter)).forEach(st => {
+                students.filter(st => st.class === attendanceClassFilter).forEach(st => {
                     if (st.course) courseSet.add(st.course);
                 });
                 customCourses.forEach(c => {
                     if (c.className === attendanceClassFilter) courseSet.add(c.courseName);
                 });
-                return Array.from(courseSet);
+                return Array.from(courseSet).sort((a, b) => courseNumber(b) - courseNumber(a) || a.localeCompare(b));
             }, [students, customCourses, attendanceClassFilter]);
 
             useEffect(() => {
@@ -455,67 +494,101 @@
                 showToast(`Đã đổi ngày Buổi ${sessionNum} thành ${toVNDate(newDate)}!`);
             };
 
-            const filteredStudents = useMemo(() => {
-                return aggregatedStudents.filter(s => {
-                    const matchesSearch = s.name.toLowerCase().includes(searchTerm.toLowerCase()) || s.id.toLowerCase().includes(searchTerm.toLowerCase());
-                    const matchesClass = selectedClass === 'ALL' || s.class === selectedClass;
-                    const matchesStatus = statusFilter === 'ALL' || (statusFilter === 'PAID' && s.debtFee <= 0) || (statusFilter === 'UNPAID' && s.debtFee > 0);
-                    return matchesSearch && matchesClass && matchesStatus;
+            // ===== HỌC PHÍ =====
+            const feeStudents = useMemo(() => {
+                const map = {};
+                students.forEach(st => {
+                    if (!map[st.id]) map[st.id] = { id: st.id, name: st.name, recs: [] };
+                    map[st.id].recs.push({ ...st, num: courseNumber(st.course), paid: st.debtFee <= 0 });
                 });
-            }, [aggregatedStudents, searchTerm, selectedClass, statusFilter]);
+                const term = searchTerm.trim().toLowerCase();
+                return Object.values(map).map(s => {
+                    const owed = s.recs.filter(r => !r.paid).sort((x, y) => x.num - y.num);
+                    return { ...s, owed, owedCount: owed.length, oldestOwed: owed.length ? owed[0].num : 9999 };
+                }).filter(s => !term || s.name.toLowerCase().includes(term) || s.id.toLowerCase().includes(term))
+                  .sort((x, y) => (y.owedCount - x.owedCount) || (x.oldestOwed - y.oldestOwed) || x.name.localeCompare(y.name, 'vi'));
+            }, [students, searchTerm]);
 
-            const handleRecordPayment = (e) => {
-                e.preventDefault();
-                const amount = Number(payAmount);
-                if (isNaN(amount) || amount < 0) {
-                    showToast("Số tiền không hợp lệ!", "error");
-                    return;
-                }
+            const feeClasses = useMemo(() => Array.from(new Set(students.map(s => s.class).filter(Boolean))).sort(compareClass), [students]);
+            const owedTotal = useMemo(() => students.filter(s => s.debtFee > 0).length, [students]);
+            const owedByClass = useMemo(() => {
+                const m = {}; students.forEach(s => { if (s.debtFee > 0) m[s.class] = (m[s.class] || 0) + 1; }); return m;
+            }, [students]);
 
-                const totalFee = Number(payingRecord.totalFee) || 650000;
-                const newPaid = Math.min(totalFee, amount);
-                const newDebt = Math.max(0, totalFee - newPaid);
-                const newStatus = newDebt <= 0 ? 'Đã hoàn thành' : 'Chưa đóng';
-                const selectedDate = newPaid > 0 ? (payDateInput || new Date().toISOString().split('T')[0]) : '';
+            // Ma trận của một lớp: cột = số khóa, hàng = học sinh
+            const feeMatrix = useMemo(() => {
+                if (feeTab === 'ALL') return null;
+                const rows = feeStudents.filter(s => s.recs.some(r => r.class === feeTab));
+                const nums = {};
+                rows.forEach(s => s.recs.filter(r => r.class === feeTab).forEach(r => {
+                    (nums[r.num] = nums[r.num] || []).push(r);
+                }));
+                const all = Object.keys(nums).map(Number).sort((a, b) => a - b);
+                const newest = all.length ? all[all.length - 1] : null;
+                const fullyPaid = all.filter(n => nums[n].every(r => r.paid) && n !== newest);
+                const cols = showOldPaid ? all : all.filter(n => !fullyPaid.includes(n));
+                return { rows, cols, hidden: fullyPaid.length };
+            }, [feeStudents, feeTab, showOldPaid]);
 
-                const updatedRecord = {
-                    ...payingRecord,
-                    paidFee: newPaid,
-                    debtFee: newDebt,
-                    status: newStatus,
-                    payDate: selectedDate,
-                    payMethod: newPaid > 0 ? (payMethodSelect || 'Chuyển khoản') : ''
-                };
+            const checkReport = useMemo(() => {
+                const mismatch = students.filter(s => s.rawClass && s.rawClass !== s.class);
+                const oddNames = Array.from(new Set(students.map(s => s.course))).filter(c => !/^L\d{2}[A-Za-z]?-Khóa \d+$/.test(c));
+                const seen = {}, dup = [];
+                students.forEach(s => { const k = s.id + '|' + s.course; if (seen[k]) dup.push(s); seen[k] = 1; });
+                return { mismatch, oddNames, dup, total: mismatch.length + oddNames.length + dup.length };
+            }, [students]);
 
-                setStudents(prev => prev.map(s => (s.id === payingRecord.id && s.course === payingRecord.course) ? updatedRecord : s));
-                syncToGoogleSheets('UPDATE_PAYMENT', updatedRecord);
-
-                showToast(newPaid === 0 ? `Đã đổi trạng thái CHƯA ĐÓNG cho ${payingRecord.name} (${payingRecord.course})!` : `Đã đổi trạng thái ĐÃ ĐÓNG cho ${payingRecord.name} (${payingRecord.course})!`);
-                setIsPayModalOpen(false);
+            const applyPaid = (items) => {
+                const map = {};
+                items.forEach(it => { map[it.id + '|' + it.course] = it; });
+                setStudents(prev => prev.map(s => {
+                    const it = map[s.id + '|' + s.course];
+                    if (!it) return s;
+                    const total = Number(s.totalFee) || 650000;
+                    return it.paid
+                        ? { ...s, paidFee: total, debtFee: 0, status: 'Đã hoàn thành', payDate: it.payDate || todayISO() }
+                        : { ...s, paidFee: 0, debtFee: total, status: 'Chưa đóng', payDate: '' };
+                }));
+                return syncToGoogleSheets('SET_PAID', { items });
             };
 
-            const handleTogglePaymentStatus = (stRecord) => {
-                const totalFee = Number(stRecord.totalFee) || 650000;
-                const currentlyPaid = (stRecord.debtFee <= 0);
-                if (currentlyPaid && !confirm(`Chuyển ${stRecord.name} (${stRecord.course}) thành CHƯA ĐÓNG? Số tiền đã thu sẽ về 0.`)) return;
-                
-                const newPaid = currentlyPaid ? 0 : totalFee;
-                const newDebt = currentlyPaid ? totalFee : 0;
-                const newStatus = currentlyPaid ? 'Chưa đóng' : 'Đã hoàn thành';
-                const newPayDate = currentlyPaid ? '' : new Date().toISOString().split('T')[0];
+            const openPayDialog = (stu, rec) => setPayDialog({ id: stu.id, name: stu.name, course: rec.course, picked: [rec.course], date: todayISO() });
 
-                const updatedRecord = {
-                    ...stRecord,
-                    paidFee: newPaid,
-                    debtFee: newDebt,
-                    status: newStatus,
-                    payDate: newPayDate,
-                    payMethod: currentlyPaid ? '' : 'Chuyển khoản'
-                };
+            const confirmPay = () => {
+                if (!payDialog || !payDialog.picked.length) return;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(payDialog.date)) { showToast('Vui lòng chọn ngày đóng!', 'error'); return; }
+                const items = payDialog.picked.map(c => ({ id: payDialog.id, course: c, paid: true, payDate: payDialog.date }));
+                applyPaid(items);
+                showToast(`Đã ghi ${payDialog.name} đóng ${items.length} khóa (${toVNDate(payDialog.date)})`);
+                setPayDialog(null);
+            };
 
-                setStudents(prev => prev.map(s => (s.id === stRecord.id && s.course === stRecord.course) ? updatedRecord : s));
-                syncToGoogleSheets('UPDATE_PAYMENT', updatedRecord);
-                showToast(`Đã chuyển ${stRecord.name} (${stRecord.course}) sang: ${newStatus.toUpperCase()}!`);
+            const saveEditPaid = (undo) => {
+                if (!editPaid) return;
+                if (!undo && !/^\d{4}-\d{2}-\d{2}$/.test(editPaid.date)) { showToast('Vui lòng chọn ngày đóng!', 'error'); return; }
+                applyPaid([{ id: editPaid.id, course: editPaid.course, paid: !undo, payDate: editPaid.date }]);
+                showToast(undo ? `Đã chuyển ${editPaid.name} (${editPaid.course}) về CHƯA ĐÓNG` : `Đã sửa ngày đóng thành ${toVNDate(editPaid.date)}`);
+                setEditPaid(null);
+            };
+
+            const copyText = async (text) => {
+                try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                    document.body.appendChild(ta); ta.select();
+                    const ok = document.execCommand('copy'); document.body.removeChild(ta); return ok;
+                } catch (e) { return false; }
+            };
+
+            const copyReminder = async (stu) => {
+                if (!stu.owed.length) return;
+                const link = `${location.origin}${location.pathname}?q=${encodeURIComponent(stu.id)}`;
+                const list = stu.owed.map(r => `- ${r.course}`).join('\n');
+                const msg = `Chào phụ huynh em ${stu.name},\nROX xin nhắc học phí các khóa còn thiếu:\n${list}\nPhụ huynh xem chi tiết tại: ${link}\nNếu đã đóng, phụ huynh bỏ qua tin này giúp ROX nhé. Cảm ơn phụ huynh!`;
+                const ok = await copyText(msg);
+                if (ok) showToast(`Đã copy tin nhắn nhắc cho ${stu.name}. Dán vào Zalo nhé!`);
+                else showToast('Không copy được, hãy thử lại.', 'error');
             };
 
             const runLookup = async (q) => {
@@ -570,6 +643,13 @@
                 return `https://img.vietqr.io/image/TCB-19073843007013-compact2.png?amount=${totalDebt}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent("NGUYEN MINH HAN")}`;
             };
 
+            useEffect(() => {
+                try {
+                    const q = new URLSearchParams(location.search).get('q');
+                    if (q && q.trim().length >= 3) { setLookupQuery(q.trim()); runLookup(q.trim()); }
+                } catch (e) {}
+            }, []);
+
             const currentDetailStudent = useMemo(() => {
                 if (!selectedStudentId) return null;
                 return aggregatedStudents.find(s => s.id === selectedStudentId);
@@ -601,6 +681,35 @@
                 setEditingCell(null);
             };
 
+            const markAllPresent = () => {
+                const empty = attendanceStudentsList.filter(st => !(attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${attendanceSession}`] || {}).status);
+                if (!empty.length) { showToast('Buổi này ai cũng đã được điểm danh rồi.', 'error'); return; }
+                if (!confirm(`Điểm danh CÓ ĐI HỌC cho ${empty.length} em chưa điểm danh ở Buổi ${attendanceSession}? (Em đã điểm danh sẽ không bị đổi.)`)) return;
+                const date = getSessionDate(selectedCourseForAttendance, attendanceSession);
+                const before = [], after = [], next = {};
+                empty.forEach(st => {
+                    const key = `${st.id}_${selectedCourseForAttendance}_Buổi_${attendanceSession}`;
+                    const prev = attendanceRecords[key] || {};
+                    const base = { studentId: st.id, course: selectedCourseForAttendance, session: attendanceSession, date, hw: prev.hw || '', score: prev.score || '', note: prev.note || '' };
+                    before.push({ ...base, status: '' }); after.push({ ...base, status: 'P' });
+                    next[key] = { ...prev, ...base, status: 'P' };
+                });
+                setAttendanceRecords(prev => ({ ...prev, ...next }));
+                setLastBulk({ items: before, label: `Buổi ${attendanceSession} (${selectedCourseForAttendance})`, session: attendanceSession, course: selectedCourseForAttendance });
+                for (let i = 0; i < after.length; i += 100) syncToGoogleSheets('UPDATE_ATTENDANCE_BATCH', { items: after.slice(i, i + 100) });
+                showToast(`Đã điểm danh có mặt cho ${empty.length} em. Bấm "Hoàn tác" nếu nhầm.`);
+            };
+
+            const undoBulk = () => {
+                if (!lastBulk) return;
+                const next = {};
+                lastBulk.items.forEach(it => { next[`${it.studentId}_${it.course}_Buổi_${it.session}`] = { ...it }; });
+                setAttendanceRecords(prev => ({ ...prev, ...next }));
+                for (let i = 0; i < lastBulk.items.length; i += 100) syncToGoogleSheets('UPDATE_ATTENDANCE_BATCH', { items: lastBulk.items.slice(i, i + 100) });
+                showToast(`Đã hoàn tác điểm danh hàng loạt ${lastBulk.label}.`);
+                setLastBulk(null);
+            };
+
             const handleAddNewCourse = (e) => {
                 e.preventDefault();
                 if (!newCourseName.trim()) {
@@ -609,6 +718,11 @@
                 }
 
                 const courseNameTrim = newCourseName.trim();
+                const prefixClass = classFromCourse(courseNameTrim);
+                if (prefixClass && prefixClass !== attendanceClassFilter) {
+                    showToast(`Tên khóa bắt đầu bằng L${prefixClass} nhưng bạn đang ở lớp ${attendanceClassFilter}. Hãy đổi lớp hoặc sửa tên khóa.`, "error");
+                    return;
+                }
                 const lower = courseNameTrim.toLowerCase();
                 if (students.some(st => st.class === attendanceClassFilter && st.course.toLowerCase() === lower) || customCourses.some(c => c.className === attendanceClassFilter && c.courseName.toLowerCase() === lower)) {
                     showToast("Khóa này đã tồn tại trong lớp!", "error");
@@ -742,7 +856,7 @@
             return (
                 <div className="min-h-screen flex flex-col">
                     <header className="rox-gradient text-white shadow-xl sticky top-0 z-30">
-                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between">
                             <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setViewMode('lookup')}>
                                 <div className="bg-white text-red-600 font-black text-xl px-3 py-1.5 rounded-xl shadow-md flex items-center space-x-1.5">
                                     <i className="fa-solid fa-graduation-cap"></i>
@@ -970,125 +1084,123 @@
                                 )}
                             </div>
                         ) : viewMode === 'admin' ? (
-                            <div className="space-y-6">
-                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                                    <div className="glass-card rounded-2xl p-4 shadow-sm border border-rose-100">
-                                        <p className="text-[11px] font-bold uppercase text-slate-500">Tổng Số Học Sinh</p>
-                                        <p className="text-2xl font-extrabold text-slate-800 mt-1">{generalStats.totalStudents} em</p>
-                                    </div>
-                                    <div className="glass-card rounded-2xl p-4 shadow-sm border border-rose-100">
-                                        <p className="text-[11px] font-bold uppercase text-slate-500">Đã Đóng Hết Các Khóa</p>
-                                        <p className="text-2xl font-extrabold text-emerald-600 mt-1">{generalStats.paidStudents} em</p>
-                                    </div>
-                                    <div className="glass-card rounded-2xl p-4 shadow-sm border border-rose-100 sm:col-span-2">
-                                        <p className="text-[11px] font-bold uppercase text-slate-500 mb-1">Số Em Còn Nợ Theo Lớp:</p>
-                                        <div className="flex flex-wrap gap-2">
-                                            {classStats.map(c => (
-                                                <span key={c.className} className="px-2.5 py-1 bg-rose-100 text-rose-800 rounded-lg text-xs font-bold">
-                                                    Lớp {c.className}: <b className="text-rose-700">{c.unpaidInClass}</b>/{c.totalInClass} còn nợ
-                                                </span>
-                                            ))}
+                            <div className="space-y-4">
+                                <div className="glass-card rounded-2xl p-4 space-y-3">
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div>
+                                            <h2 className="text-lg font-extrabold text-slate-800"><i className="fa-solid fa-wallet text-red-600 mr-2"></i>Học phí</h2>
+                                            <p className="text-sm font-bold mt-0.5">Còn nợ: <span className="text-red-600" data-testid="owed-total">{owedTotal}</span> khóa</p>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <div className="relative">
+                                                <input type="text" placeholder="Tìm tên hoặc mã HS..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="pl-3 pr-3 py-2 bg-white rounded-xl text-xs font-semibold w-48" />
+                                            </div>
+                                            <button onClick={() => setShowCheck(v => !v)} className="px-3 py-2 bg-white rounded-xl text-xs font-bold">
+                                                <i className="fa-solid fa-stethoscope mr-1"></i>Kiểm tra dữ liệu{checkReport.total > 0 && <span className="ml-1 px-1.5 py-0.5 bg-red-600 text-white rounded-md">{checkReport.total}</span>}
+                                            </button>
+                                            <button onClick={exportFeeExcel} className="px-3 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold"><i className="fa-solid fa-file-excel mr-1"></i>Xuất Excel</button>
+                                            <button onClick={handleLogoutToStudent} className="px-3 py-2 bg-slate-700 text-white rounded-xl text-xs font-bold"><i className="fa-solid fa-arrow-left mr-1"></i>Thoát</button>
                                         </div>
                                     </div>
+
+                                    <div className="flex flex-wrap gap-2">
+                                        <button onClick={() => setFeeTab('ALL')} className={`px-3 py-1.5 rounded-xl text-xs font-bold ${feeTab === 'ALL' ? 'bg-red-600 text-white' : 'bg-white'}`}>Cần nhắc ({owedTotal})</button>
+                                        {feeClasses.map(c => (
+                                            <button key={c} onClick={() => setFeeTab(c)} className={`px-3 py-1.5 rounded-xl text-xs font-bold ${feeTab === c ? 'bg-red-600 text-white' : 'bg-white'}`}>Lớp {c}{owedByClass[c] ? ` (${owedByClass[c]})` : ''}</button>
+                                        ))}
+                                    </div>
+
+                                    {showCheck && (
+                                        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs space-y-2" data-testid="check-panel">
+                                            {checkReport.total === 0 ? <p className="font-bold text-emerald-700">Dữ liệu ổn: không thấy dòng lệch lớp, trùng hay tên khóa lạ.</p> : (
+                                                <>
+                                                    {checkReport.mismatch.length > 0 && (
+                                                        <div><p className="font-extrabold text-red-700">Lớp ghi lệch so với tên khóa ({checkReport.mismatch.length} dòng). Web đã tự lấy lớp theo tên khóa, nhưng nên sửa trong Sheet:</p>
+                                                            <ul className="list-disc ml-5">{checkReport.mismatch.map((s, i) => <li key={i}>{s.id} {s.name}: cột Lớp ghi "{s.rawClass}", khóa "{s.course}" → lớp {s.class}</li>)}</ul></div>
+                                                    )}
+                                                    {checkReport.dup.length > 0 && (
+                                                        <div><p className="font-extrabold text-red-700">Trùng học sinh + khóa ({checkReport.dup.length} dòng):</p>
+                                                            <ul className="list-disc ml-5">{checkReport.dup.map((s, i) => <li key={i}>{s.id} {s.name}: {s.course}</li>)}</ul></div>
+                                                    )}
+                                                    {checkReport.oddNames.length > 0 && (
+                                                        <div><p className="font-extrabold text-amber-700">Tên khóa chưa theo mẫu "L12A-Khóa 3" ({checkReport.oddNames.length}):</p>
+                                                            <p>{checkReport.oddNames.join(' · ')}</p></div>
+                                                    )}
+                                                </>
+                                            )}
+                                            <p className="text-slate-500">Muốn đưa các cột học phí trong Sheet về chuẩn: chạy hàm <b>chuanHoaHocPhi</b> trong Apps Script (có tự sao lưu).</p>
+                                        </div>
+                                    )}
                                 </div>
 
-                                <div className="glass-card rounded-2xl p-5 shadow-sm border border-rose-200 space-y-4">
-                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                        <div className="flex-1">
-                                            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Tìm kiếm học sinh / Lọc lớp:</h3>
-                                            <div className="flex flex-col sm:flex-row gap-2">
-                                                <div className="relative flex-1">
-                                                    <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                                                        <i className="fa-solid fa-search"></i>
-                                                    </span>
-                                                    <input 
-                                                        type="text" 
-                                                        placeholder="Nhập tên học sinh hoặc mã HS để tìm..." 
-                                                        value={searchTerm} 
-                                                        onChange={(e) => setSearchTerm(e.target.value)} 
-                                                        className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-rose-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
-                                                    />
+                                {feeTab === 'ALL' ? (
+                                    <div className="glass-card rounded-2xl overflow-hidden">
+                                        <div className="px-3 py-2 bg-rose-50/60 border-b border-rose-100 text-xs font-bold text-slate-700">Xếp theo số khóa còn nợ nhiều nhất, để nhắc trước</div>
+                                        {feeStudents.filter(s => s.owedCount > 0).length === 0 ? (
+                                            <p className="p-8 text-center text-slate-500 font-semibold">Không có em nào còn nợ học phí.</p>
+                                        ) : feeStudents.filter(s => s.owedCount > 0).map(s => (
+                                            <div key={s.id} data-testid="owed-row" className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 border-b border-rose-100">
+                                                <div className="min-w-0">
+                                                    <p className="font-extrabold text-sm text-slate-800">{s.name} <span className="text-[11px] text-red-600">{s.id}</span> <span className="ml-1 px-1.5 py-0.5 bg-red-600 text-white rounded-md text-[11px]">nợ {s.owedCount} khóa</span></p>
+                                                    <div className="flex flex-wrap gap-1.5 mt-1">
+                                                        {s.owed.map(r => (
+                                                            <button key={r.course} onClick={() => openPayDialog(s, r)} title="Bấm để ghi đã đóng" className="px-2 py-0.5 bg-white rounded-lg text-[11px] font-bold">{r.course}</button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <div className="flex gap-1.5 shrink-0">
+                                                    <button onClick={() => copyReminder(s)} className="px-3 py-1.5 bg-white rounded-xl text-xs font-bold"><i className="fa-regular fa-copy mr-1"></i>Copy tin nhắn nhắc</button>
+                                                    <button onClick={() => handleDeleteStudent(s.id, s.name)} className="px-2.5 py-1.5 bg-rose-100 text-rose-700 rounded-xl text-xs" title="Xóa học sinh"><i className="fa-solid fa-trash-can"></i></button>
                                                 </div>
                                             </div>
-                                        </div>
-                                        <div className="shrink-0 flex items-center space-x-2 pt-2 sm:pt-0">
-                                            <button onClick={exportFeeExcel} className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center space-x-2">
-                                                <i className="fa-solid fa-file-excel"></i>
-                                                <span>Xuất Excel Học Phí</span>
-                                            </button>
-                                            <button onClick={handleLogoutToStudent} className="px-4 py-2.5 bg-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center space-x-1">
-                                                <i className="fa-solid fa-arrow-left"></i>
-                                                <span>Thoát</span>
-                                            </button>
-                                        </div>
+                                        ))}
                                     </div>
-
-                                    <div className="space-y-2">
-                                        <div className="flex flex-wrap gap-2">
-                                            {[['ALL','Tất cả trạng thái'],['PAID','Đã đóng đủ'],['UNPAID','Còn nợ']].map(([v, label]) => (
-                                                <button key={v} onClick={() => setStatusFilter(v)} className={`px-3 py-1.5 rounded-xl text-xs font-bold ${statusFilter === v ? 'bg-red-600 text-white' : 'bg-white'}`}>{label}</button>
-                                            ))}
+                                ) : feeMatrix && (
+                                    <div className="glass-card rounded-2xl overflow-hidden">
+                                        <div className="px-3 py-2 bg-rose-50/60 border-b border-rose-100 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                                            <span>Lớp {feeTab}: ô trắng = chưa đóng, bấm để xác nhận. Ô xanh = đã đóng, bấm để sửa ngày hoặc hoàn tác.</span>
+                                            {(feeMatrix.hidden > 0 || showOldPaid) && (
+                                                <button onClick={() => setShowOldPaid(v => !v)} className="px-2.5 py-1 bg-white rounded-lg">{showOldPaid ? 'Ẩn khóa cũ đã đóng đủ' : `Hiện ${feeMatrix.hidden} khóa cũ đã đóng đủ`}</button>
+                                            )}
                                         </div>
-                                        <div className="flex flex-wrap gap-2">
-                                            <button onClick={() => setSelectedClass('ALL')} className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition ${selectedClass === 'ALL' ? 'bg-red-600 text-white border-red-700 shadow-sm' : 'bg-white text-slate-700 border-rose-200'}`}>
-                                                Tất cả lớp
-                                            </button>
-                                            {classStats.map(c => (
-                                                <button key={c.className} onClick={() => setSelectedClass(c.className)} className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition ${selectedClass === c.className ? 'bg-red-600 text-white border-red-700 shadow-sm' : 'bg-white text-slate-700 border-rose-200'}`}>
-                                                    Lớp {c.className} ({c.unpaidInClass} còn nợ)
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="glass-card rounded-2xl shadow-sm overflow-hidden border border-rose-200">
-                                    <div className="overflow-x-auto custom-scrollbar">
-                                        <table className="w-full text-left border-collapse min-w-[900px]">
-                                            <thead>
-                                                <tr className="bg-rose-50/70 text-slate-700 text-xs font-bold uppercase border-b border-rose-100">
-                                                    <th className="py-3.5 px-4">Mã HS</th>
-                                                    <th className="py-3.5 px-4">Họ và Tên</th>
-                                                    <th className="py-3.5 px-4">Lớp</th>
-                                                    <th className="py-3.5 px-4 text-center">Số Khóa</th>
-                                                    <th className="py-3.5 px-4 text-right">Tổng Học Phí</th>
-                                                    <th className="py-3.5 px-4 text-right">Đã Đóng</th>
-                                                    <th className="py-3.5 px-4 text-right">Còn Nợ</th>
-                                                    <th className="py-3.5 px-4 text-center">Thao tác</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-rose-100 text-sm">
-                                                {filteredStudents.length === 0 ? (
-                                                    <tr><td colSpan="8" className="py-12 text-center text-slate-400">Không tìm thấy học sinh.</td></tr>
-                                                ) : (
-                                                    filteredStudents.map((s, idx) => (
-                                                        <tr key={idx} className="hover:bg-rose-50/50 transition">
-                                                            <td onClick={() => { setSelectedStudentId(s.id); setIsDetailModalOpen(true); }} className="py-3.5 px-4 font-bold text-red-600 cursor-pointer">{s.id}</td>
-                                                            <td onClick={() => { setSelectedStudentId(s.id); setIsDetailModalOpen(true); }} className="py-3.5 px-4 font-semibold text-slate-800 cursor-pointer">{s.name}</td>
-                                                            <td className="py-3.5 px-4"><span className="bg-rose-100 text-red-800 px-2.5 py-0.5 rounded-md text-xs font-extrabold">{s.class}</span></td>
-                                                            <td className="py-3.5 px-4 text-center font-bold text-slate-700">{s.totalCourses}</td>
-                                                            <td className="py-3.5 px-4 text-right font-semibold">{formatVND(s.totalFee)}</td>
-                                                            <td className="py-3.5 px-4 text-right font-bold text-emerald-600">{formatVND(s.paidFee)}</td>
-                                                            <td className="py-3.5 px-4 text-right font-extrabold text-rose-600">{formatVND(s.debtFee)}</td>
-                                                            <td className="py-3.5 px-4 text-center space-x-1">
-                                                                <button onClick={() => { setSelectedStudentId(s.id); setIsDetailModalOpen(true); }} className="p-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl transition" title="Xem & Thu tiền">
-                                                                    <i className="fa-solid fa-pen-to-square"></i>
-                                                                </button>
-                                                                <button onClick={() => handleDeleteStudent(s.id, s.name)} className="p-2 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded-xl transition" title="Xóa học sinh">
-                                                                    <i className="fa-solid fa-trash-can"></i>
-                                                                </button>
-                                                            </td>
+                                        <div className="overflow-x-auto custom-scrollbar">
+                                            <table className="fee-table border-collapse text-sm">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Học sinh</th>
+                                                        {feeMatrix.cols.map(n => <th key={n} className="text-xs">Khóa {n}</th>)}
+                                                        <th className="text-xs">Nhắc</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {feeMatrix.rows.map(s => (
+                                                        <tr key={s.id} data-testid="matrix-row">
+                                                            <td><b className="text-[13px]">{s.name}</b> <span className="text-[10px] text-red-600 font-bold">{s.id}</span>{s.owedCount > 0 && <span className="ml-1 text-[10px] font-extrabold text-red-600">nợ {s.owedCount}</span>}</td>
+                                                            {feeMatrix.cols.map(n => {
+                                                                const r = s.recs.find(x => x.class === feeTab && x.num === n);
+                                                                if (!r) return <td key={n} className="text-slate-300">–</td>;
+                                                                return (
+                                                                    <td key={n}>
+                                                                        {r.paid ? (
+                                                                            <button data-cell="paid" onClick={() => setEditPaid({ id: s.id, name: s.name, course: r.course, date: r.payDate || todayISO() })} className="fee-cell bg-emerald-600 text-white" title={`${r.course}: đã đóng`}>Done<br />{r.payDate ? toVNDate(r.payDate).slice(0, 5) : ''}</button>
+                                                                        ) : (
+                                                                            <button data-cell="unpaid" onClick={() => openPayDialog(s, r)} className="fee-cell bg-white text-slate-400" title={`${r.course}: chưa đóng`}>chưa<br />đóng</button>
+                                                                        )}
+                                                                    </td>
+                                                                );
+                                                            })}
+                                                            <td><button onClick={() => copyReminder(s)} disabled={!s.owedCount} className="px-2 py-1 bg-white rounded-lg text-[11px] font-bold disabled:opacity-30" title="Copy tin nhắn nhắc"><i className="fa-regular fa-copy"></i></button></td>
                                                         </tr>
-                                                    ))
-                                                )}
-                                            </tbody>
-                                        </table>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
                                     </div>
-                                </div>
+                                )}
                             </div>
                         ) : viewMode === 'attendance' ? (
-                            <div className="space-y-6">
-                                <div className="glass-card rounded-2xl p-6 shadow-sm border border-rose-200 space-y-4">
+                            <div className="space-y-4">
+                                <div className="glass-card rounded-2xl p-4 shadow-sm border border-rose-200 space-y-3">
                                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                                         <div>
                                             <h2 className="text-xl font-extrabold text-slate-800 flex items-center space-x-2">
@@ -1115,10 +1227,10 @@
 
                                             <div className="self-end flex space-x-1.5">
                                                 <button onClick={() => { setNewStudentCourse(selectedCourseForAttendance || ''); setNewStudentClass(attendanceClassFilter); setNewStudentSchedule(getCourseSchedule(selectedCourseForAttendance) || newStudentSchedule); setIsAddStudentModalOpen(true); }} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm">
-                                                    <i className="fa-solid fa-user-plus mr-1"></i>+ Thêm HS
+                                                    <i className="fa-solid fa-user-plus mr-1"></i>Thêm HS
                                                 </button>
                                                 <button onClick={() => { setNewCourseCount(attendanceClassFilter === '12B' ? 4 : 8); setNewCourseDays([]); setIsAddCourseModalOpen(true); }} className="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-sm">
-                                                    <i className="fa-solid fa-plus mr-1"></i>+ Khóa Mới
+                                                    <i className="fa-solid fa-plus mr-1"></i>Khóa Mới
                                                 </button>
                                                 <button onClick={handleLogoutToStudent} className="px-3 py-2 bg-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-sm flex items-center space-x-1">
                                                     <i className="fa-solid fa-arrow-left"></i>
@@ -1129,7 +1241,7 @@
                                     </div>
 
                                     {/* THỐNG KÊ ĐIỂM DANH RIÊNG CHO BUỔI ĐANG CHỌN */}
-                                    <div className="bg-slate-50 p-4 rounded-2xl border border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                                    <div className="bg-slate-50 p-3 rounded-2xl border border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                                         <div>
                                             <h4 className="text-xs font-extrabold uppercase text-slate-700">
                                                 Thống kê <span className="text-red-600">Buổi {attendanceSession}</span> ({selectedCourseForAttendance}):
@@ -1141,19 +1253,23 @@
                                                 {sessionSummary.unrecorded > 0 && <span className="text-slate-400 font-medium"> | Chưa điểm danh: {sessionSummary.unrecorded} em</span>}
                                             </p>
                                         </div>
-                                        <div className="bg-white px-3 py-1.5 rounded-xl border border-rose-100 shadow-sm text-xs text-slate-700 shrink-0">
-                                            Điểm Test TB: <b className="text-blue-600 font-extrabold">{sessionSummary.avgScore}</b>
+                                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                            <button onClick={markAllPresent} disabled={!attendanceStudentsList.length} className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold disabled:opacity-40"><i className="fa-solid fa-check-double mr-1"></i>Cả lớp có mặt</button>
+                                            {lastBulk && <button onClick={undoBulk} className="px-3 py-1.5 bg-white text-slate-800 rounded-xl text-xs font-bold"><i className="fa-solid fa-rotate-left mr-1"></i>Hoàn tác ({lastBulk.items.length} em)</button>}
+                                            <div className="bg-white px-3 py-1.5 rounded-xl border border-rose-100 text-xs text-slate-700">
+                                                Điểm Test TB: <b className="text-blue-600 font-extrabold">{sessionSummary.avgScore}</b>
+                                            </div>
                                         </div>
                                     </div>
 
-                                    <div className="border-t pt-4 border-rose-100">
+                                    <div className="border-t pt-3 border-rose-100">
                                         <p className="text-xs font-bold text-slate-600 mb-2"><i className="fa-solid fa-calendar-days mr-1 text-red-600"></i> Chọn buổi học và điều chỉnh ngày học (Click vào ngày để đổi lịch/học bù):</p>
                                         <div className="flex items-center space-x-3 overflow-x-auto pb-2 custom-scrollbar">
                                             {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(sessionNum => {
                                                 const isActive = attendanceSession === sessionNum;
                                                 const dateStr = getSessionDate(selectedCourseForAttendance, sessionNum);
                                                 return (
-                                                    <div key={sessionNum} className={`p-2.5 rounded-2xl transition shrink-0 flex flex-col items-center border ${isActive ? 'bg-red-50 border-red-500 shadow-md ring-2 ring-red-200' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}>
+                                                    <div key={sessionNum} className={`p-1.5 rounded-xl transition shrink-0 flex flex-col items-center border ${isActive ? 'bg-red-50 border-red-500 shadow-md ring-2 ring-red-200' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}>
                                                         <button onClick={() => setAttendanceSession(sessionNum)} className={`px-3 py-1 rounded-xl text-xs font-bold mb-1.5 w-full ${isActive ? 'bg-red-600 text-white shadow' : 'bg-white text-slate-700 border'}`}>
                                                             Buổi {sessionNum}
                                                         </button>
@@ -1174,12 +1290,12 @@
                                 </div>
 
                                 <div className="glass-card rounded-2xl shadow-sm overflow-hidden border border-rose-200">
-                                    <div className="p-4 bg-rose-50/50 border-b border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center text-xs font-bold text-slate-700 gap-2">
+                                    <div className="px-3 py-2 bg-rose-50/50 border-b border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center text-xs font-bold text-slate-700 gap-1">
                                         <span>Khóa: {selectedCourseForAttendance} — Đang điểm danh <b>Buổi {attendanceSession}</b> (Ngày: <span className="text-red-600 font-extrabold">{getSessionDate(selectedCourseForAttendance, attendanceSession)}</span>)</span>
                                         <span className="text-red-600">Tổng số học sinh: {attendanceStudentsList.length} em</span>
                                     </div>
                                     <div className="overflow-x-auto custom-scrollbar">
-                                        <table className="att-table w-full border-collapse text-sm">
+                                        <table className="att-table border-collapse text-sm">
                                             <thead>
                                                 <tr>
                                                     <th>Học sinh</th>
@@ -1195,7 +1311,7 @@
                                                     <tr><td colSpan={maxSessionsCount + 1}>Không có học sinh trong khóa này.</td></tr>
                                                 ) : attendanceStudentsList.map(st => (
                                                     <tr key={st.id}>
-                                                        <td><b>{st.name}</b><div className="text-[11px] text-red-600 font-bold">{st.id}</div></td>
+                                                        <td title={`${st.name} (${st.id})`}><b>{st.name}</b><span className="text-[10px] text-red-600 font-bold">{st.id}</span></td>
                                                         {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(n => {
                                                             const rec = attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${n}`] || {};
                                                             const look = ATT_STYLE[rec.status];
@@ -1205,7 +1321,7 @@
                                                                     <button onClick={() => openAttendanceCell(st, n)} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : 'Chưa điểm danh', extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : 'Chưa điểm danh'}`}>
                                                                         {look ? <i className={`fa-solid ${look.icon}`}></i> : '•'}
                                                                     </button>
-                                                                    <div className="text-[10px] text-slate-500 mt-1 h-3">{rec.score ? `${rec.score}đ` : ''}{extra ? ' ✎' : ''}</div>
+                                                                    {(rec.score || extra) && <div className="text-[10px] text-slate-500 leading-none mt-0.5">{rec.score ? `${rec.score}đ` : ''}{extra ? ' ✎' : ''}</div>}
                                                                 </td>
                                                             );
                                                         })}
@@ -1264,100 +1380,49 @@
                         </div>
                     )}
 
-                    {isDetailModalOpen && currentDetailStudent && (
-                        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-                            <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full p-6 space-y-4 animate-scaleUp max-h-[90vh] overflow-y-auto">
-                                <div className="flex justify-between items-center border-b pb-3">
-                                    <div>
-                                        <span className="bg-rose-100 text-red-700 text-xs font-extrabold px-2.5 py-1 rounded-md">MÃ HS: {currentDetailStudent.id}</span>
-                                        <h3 className="text-2xl font-bold text-slate-800 mt-1">{currentDetailStudent.name}</h3>
-                                        <p className="text-xs text-slate-500">Lớp: {currentDetailStudent.class}</p>
+                    {payDialog && (() => {
+                        const stu = feeStudents.find(s => s.id === payDialog.id);
+                        const owed = stu ? stu.owed : [];
+                        const toggle = (c) => setPayDialog(p => ({ ...p, picked: p.picked.includes(c) ? p.picked.filter(x => x !== c) : [...p.picked, c] }));
+                        return (
+                            <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+                                <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 text-sm" role="dialog" aria-label="Xác nhận đã đóng học phí">
+                                    <h3 className="text-lg font-extrabold">Xác nhận đã đóng</h3>
+                                    <p className="font-semibold">{payDialog.name} <span className="text-red-600 text-xs">{payDialog.id}</span></p>
+                                    <div className="space-y-1.5">
+                                        <p className="text-xs font-bold text-slate-500">Các khóa còn nợ (tích để đóng gộp):</p>
+                                        {owed.map(r => (
+                                            <label key={r.course} className="flex items-center gap-2 font-semibold">
+                                                <input type="checkbox" checked={payDialog.picked.includes(r.course)} onChange={() => toggle(r.course)} className="w-4 h-4" />
+                                                {r.course}
+                                            </label>
+                                        ))}
                                     </div>
-                                    <button onClick={() => setIsDetailModalOpen(false)}><i className="fa-solid fa-xmark text-xl"></i></button>
-                                </div>
-
-                                <div className="space-y-4">
-                                    <h4 className="text-xs font-bold uppercase text-slate-600">Danh sách các khóa học & Trạng thái thu tiền:</h4>
-                                    {currentDetailStudent.courses.map((st, idx) => {
-                                        const debt = Math.max(0, (Number(st.totalFee) || 0) - (Number(st.paidFee) || 0));
-                                        const isPaid = debt <= 0;
-                                        return (
-                                            <div key={idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
-                                                <div className="flex justify-between items-center">
-                                                    <div>
-                                                        <span className="font-extrabold text-sm text-slate-800">{st.course}</span>
-                                                        <p className="text-xs text-slate-500">{st.schedule}</p>
-                                                    </div>
-                                                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                                                        {isPaid ? 'Đã hoàn thành' : `Còn nợ: ${formatVND(debt)}`}
-                                                    </span>
-                                                </div>
-
-                                                <div className="text-xs text-slate-600 bg-white p-3 rounded-xl border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                                                    <div>
-                                                        <p>Tổng HP: <b>{formatVND(st.totalFee)}</b> | Đã đóng: <b className="text-emerald-600">{formatVND(st.paidFee)}</b></p>
-                                                        {st.payDate && <p className="text-[11px] text-slate-400 mt-0.5">Ngày thu: {st.payDate} ({st.payMethod || 'Chuyển khoản'})</p>}
-                                                    </div>
-                                                    
-                                                    <div className="flex items-center space-x-2 self-end sm:self-auto">
-                                                        <button onClick={() => { setPayingRecord(st); setPayAmount(String(st.paidFee || '')); setPayDateInput(st.payDate || new Date().toISOString().split('T')[0]); setPayMethodSelect(st.payMethod || 'Chuyển khoản'); setIsPayModalOpen(true); }} className="px-3 py-1.5 font-bold rounded-xl text-xs bg-white">Thu tiền</button>
-                                                        <button 
-                                                            onClick={() => handleTogglePaymentStatus(st)} 
-                                                            className={`px-3 py-1.5 font-bold rounded-xl text-xs shadow-sm flex items-center space-x-1 ${isPaid ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
-                                                        >
-                                                            <i className={`fa-solid ${isPaid ? 'fa-rotate-left' : 'fa-check'}`}></i>
-                                                            <span>{isPaid ? 'Chuyển thành CHƯA ĐÓNG' : 'Chuyển thành ĐÃ ĐÓNG'}</span>
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-
-                                <div className="flex justify-between items-center pt-3 border-t">
-                                    <button onClick={() => handleDeleteStudent(currentDetailStudent.id, currentDetailStudent.name)} className="px-4 py-2 bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold rounded-xl text-xs flex items-center space-x-1.5">
-                                        <i className="fa-solid fa-trash-can"></i>
-                                        <span>Xóa học sinh này</span>
-                                    </button>
-                                    <button onClick={() => setIsDetailModalOpen(false)} className="px-5 py-2.5 bg-slate-100 rounded-2xl text-xs font-bold">Đóng</button>
+                                    <label className="block font-semibold">Ngày đóng
+                                        <input type="date" value={payDialog.date} onChange={(e) => setPayDialog(p => ({ ...p, date: e.target.value }))} className="w-full px-3 py-2 rounded-xl" />
+                                    </label>
+                                    <div className="flex justify-end gap-2">
+                                        <button onClick={() => setPayDialog(null)} className="px-4 py-2 rounded-xl bg-white font-bold">Hủy</button>
+                                        <button onClick={confirmPay} disabled={!payDialog.picked.length} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-40">Đã đóng ({payDialog.picked.length} khóa)</button>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
-                    )}
+                        );
+                    })()}
 
-                    {isPayModalOpen && payingRecord && (
-                        <div className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-                            <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 animate-scaleUp">
-                                <div className="flex justify-between items-center border-b pb-3">
-                                    <div>
-                                        <h3 className="text-lg font-bold text-slate-800">Cập nhật Thu tiền: {payingRecord.name}</h3>
-                                        <p className="text-xs text-slate-500 font-semibold">Khóa: {payingRecord.course}</p>
-                                    </div>
-                                    <button onClick={() => setIsPayModalOpen(false)}><i className="fa-solid fa-xmark text-xl"></i></button>
+                    {editPaid && (
+                        <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+                            <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 text-sm" role="dialog" aria-label="Sửa thông tin đã đóng">
+                                <h3 className="text-lg font-extrabold">Đã đóng</h3>
+                                <p className="font-semibold">{editPaid.name} · {editPaid.course}</p>
+                                <label className="block font-semibold">Ngày đóng
+                                    <input type="date" value={editPaid.date} onChange={(e) => setEditPaid(p => ({ ...p, date: e.target.value }))} className="w-full px-3 py-2 rounded-xl" />
+                                </label>
+                                <div className="flex flex-wrap justify-end gap-2">
+                                    <button onClick={() => setEditPaid(null)} className="px-3 py-2 rounded-xl bg-white font-bold">Đóng</button>
+                                    <button onClick={() => saveEditPaid(true)} className="px-3 py-2 rounded-xl bg-white text-red-700 font-bold"><i className="fa-solid fa-rotate-left mr-1"></i>Chưa đóng (nhầm)</button>
+                                    <button onClick={() => saveEditPaid(false)} className="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">Lưu ngày</button>
                                 </div>
-                                <form onSubmit={handleRecordPayment} className="space-y-3 text-sm">
-                                    <div>
-                                        <label className="block font-semibold mb-1">Số tiền đã thu (VNĐ) *</label>
-                                        <p className="text-[11px] text-slate-400 mb-1">Nhập <b>tổng số tiền đã thu</b>. Học phí khóa này: <b>{formatVND(payingRecord.totalFee)}</b>.</p>
-                                        <input type="number" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="650000" className="w-full px-3 py-2 border rounded-xl font-bold text-emerald-600 text-base" required />
-                                    </div>
-                                    <div>
-                                        <label className="block font-semibold mb-1">Ngày thu</label>
-                                        <input type="date" value={payDateInput} onChange={(e) => setPayDateInput(e.target.value)} className="w-full px-3 py-2 border rounded-xl font-semibold" />
-                                    </div>
-                                    <div>
-                                        <label className="block font-semibold mb-1">Phương thức thanh toán</label>
-                                        <select value={payMethodSelect} onChange={(e) => setPayMethodSelect(e.target.value)} className="w-full px-3 py-2 border rounded-xl font-semibold">
-                                            <option value="Chuyển khoản">Chuyển khoản</option>
-                                            <option value="Tiền mặt">Tiền mặt</option>
-                                        </select>
-                                    </div>
-                                    <div className="flex justify-end space-x-2 pt-2">
-                                        <button type="button" onClick={() => setIsPayModalOpen(false)} className="px-4 py-2 bg-slate-100 rounded-xl text-xs font-bold">Hủy</button>
-                                        <button type="submit" className="px-5 py-2 bg-emerald-600 text-white rounded-xl font-bold text-xs">Lưu Thay Đổi & Sync Sheet</button>
-                                    </div>
-                                </form>
                             </div>
                         </div>
                     )}

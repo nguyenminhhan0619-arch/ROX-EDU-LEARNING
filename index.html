@@ -26,17 +26,16 @@
         .fixed > div.bg-white { border:2.5px solid #1f1720; box-shadow:6px 6px 0 #1f1720; max-height:92vh; overflow-y:auto; }
         .fixed button:has(> .fa-xmark) { border:0; box-shadow:none; }
         .rox-gradient { border-bottom:3px solid #1f1720; }
-        .att-table { width:auto; }
-        .att-table th, .att-table td { box-sizing:border-box; }
-        .att-table th, .att-table td { border:1px solid #fecaca; padding:4px 3px; text-align:center; width:54px; min-width:54px; }
-        .att-table th:first-child, .att-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; width:132px; min-width:110px; max-width:140px; padding:4px 8px; }
-        .att-table thead th, .att-table tfoot td, .att-table thead th:first-child, .att-table tfoot td:first-child { background:#ffeceb; }
-        .att-table td:first-child b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:1.2; }
-        main .att-mark { width:34px; height:34px; border-radius:10px; color:#fff; font-size:15px; font-weight:800; }
-        .fee-table th, .fee-table td { border:1px solid #fecaca; padding:4px; text-align:center; }
-        .fee-table th:first-child, .fee-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; min-width:150px; padding:4px 8px; }
-        .fee-table thead th, .fee-table thead th:first-child { background:#ffeceb; }
-        main .fee-cell { min-width:62px; padding:3px 6px; border-radius:10px; font-size:11px; font-weight:800; line-height:1.15; }
+        .att-table, .fee-table { width:100%; table-layout:fixed; border-collapse:collapse; }
+        .att-table th, .att-table td, .fee-table th, .fee-table td { box-sizing:border-box; border:1px solid #fecaca; text-align:center; }
+        .att-table th, .att-table td { padding:12px 6px; }
+        .fee-table th, .fee-table td { padding:12px 8px; }
+        .att-table th:first-child, .att-table td:first-child, .fee-table th:first-child, .fee-table td:first-child { position:sticky; left:0; z-index:1; background:#fff; text-align:left; width:260px; padding:12px 16px; }
+        .att-table thead th, .att-table tfoot td, .att-table thead th:first-child, .att-table tfoot td:first-child, .fee-table thead th, .fee-table thead th:first-child { background:#ffeceb; }
+        .att-table td:first-child b, .fee-table td:first-child b { display:block; font-size:14px; line-height:1.3; }
+        .fee-table th:last-child, .fee-table td:last-child { width:84px; }
+        main .att-mark { display:block; margin:0 auto; width:100%; max-width:64px; height:48px; border-radius:12px; color:#fff; font-size:18px; font-weight:800; }
+        main .fee-cell { display:block; margin:0 auto; width:100%; max-width:120px; height:52px; border-radius:12px; font-size:12px; font-weight:800; line-height:1.25; }
     </style>
 </head>
 <body class="bg-rose-50/40 min-h-screen text-slate-800 flex flex-col">
@@ -138,6 +137,15 @@
                 status: finalDebt <= 0 ? "Đã hoàn thành" : "Chưa đóng"
             };
         });
+
+        const OLD_SERVER_FALLBACK = {
+            UPDATE_ATTENDANCE_BATCH: (d) => d.items.map(it => ['UPDATE_ATTENDANCE', it]),
+            SET_PAID: (d, list) => d.items.map(it => {
+                const rec = list.find(s => s.id === it.id && s.course === it.course) || {};
+                const total = Number(rec.totalFee) || 650000;
+                return ['UPDATE_PAYMENT', { id: it.id, course: it.course, totalFee: total, paidFee: it.paid ? total : 0, payDate: it.paid ? it.payDate : '', payMethod: '' }];
+            })
+        };
 
         const ATT_STYLE = {
             P: { color: '#15803d', icon: 'fa-check', label: 'Có đi học' },
@@ -272,6 +280,15 @@
                 }
             };
 
+            // Máy chủ mới trả luôn dữ liệu ngay khi đăng nhập (chỉ 1 lần gọi). Máy chủ cũ thì tải riêng.
+            const applyStaffData = (res) => {
+                if (!res || !Array.isArray(res.students)) return false;
+                setStudents(normalizeStudents(res.students));
+                setAttendanceRecords(res.attendance || {});
+                setSessionCustomDates(res.dates || {});
+                return true;
+            };
+
             const loadStaffData = async (token, notify = false) => {
                 if (!token) return false;
                 setIsLoadingCloud(true);
@@ -291,6 +308,17 @@
                 if (!token) return false;
                 const res = await callServer({ action, token, data: payloadData });
                 if (res.status === 'OK') return true;
+                // Code.gs chưa dán bản mới: làm từng dòng bằng các lệnh cũ để vẫn lưu được
+                const fallback = res.code === 'BAD_ACTION' && OLD_SERVER_FALLBACK[action];
+                if (fallback) {
+                    const steps = fallback(payloadData, students);
+                    for (const [act, d] of steps) {
+                        const r = await callServer({ action: act, token, data: d });
+                        if (r.status !== 'OK') { handleServerError(r); if (r.code !== 'UNAUTHORIZED') loadStaffData(token); return false; }
+                    }
+                    showToast('Đã lưu. Lưu ý: Code.gs trên Apps Script chưa cập nhật bản mới nên lưu hơi chậm.', 'success');
+                    return true;
+                }
                 handleServerError(res);
                 if (res.code !== 'UNAUTHORIZED') loadStaffData(token);
                 return false;
@@ -300,13 +328,13 @@
                 e.preventDefault();
                 if (isLoggingIn) return;
                 setIsLoggingIn(true);
-                const res = await callServer({ action: 'LOGIN', role: 'teacher', pin: teacherPasswordInput });
+                const res = await callServer({ action: 'LOGIN', role: 'teacher', pin: teacherPasswordInput, withData: true });
                 if (res.status !== 'OK') {
                     setIsLoggingIn(false);
                     showToast(res.message || "PIN không chính xác!", "error");
                     return;
                 }
-                const ok = await loadStaffData(adminToken || res.token);
+                const ok = adminToken ? true : (applyStaffData(res) || await loadStaffData(res.token));
                 setIsLoggingIn(false);
                 if (!ok) return;
                 setTeacherToken(res.token);
@@ -321,13 +349,13 @@
                 e.preventDefault();
                 if (isLoggingIn) return;
                 setIsLoggingIn(true);
-                const res = await callServer({ action: 'LOGIN', role: 'admin', pin: adminPasswordInput });
+                const res = await callServer({ action: 'LOGIN', role: 'admin', pin: adminPasswordInput, withData: true });
                 if (res.status !== 'OK') {
                     setIsLoggingIn(false);
                     showToast(res.message || "PIN không chính xác!", "error");
                     return;
                 }
-                const ok = await loadStaffData(res.token);
+                const ok = applyStaffData(res) || await loadStaffData(res.token);
                 setIsLoggingIn(false);
                 if (!ok) return;
                 setAdminToken(res.token);
@@ -642,6 +670,11 @@
                 const memo = `HP ${studentInfo.id} ${studentInfo.name}`;
                 return `https://img.vietqr.io/image/TCB-19073843007013-compact2.png?amount=${totalDebt}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent("NGUYEN MINH HAN")}`;
             };
+
+            // Đánh thức Apps Script ngay khi mở trang để lúc nhập PIN không phải chờ khởi động
+            useEffect(() => {
+                try { fetch(`${appsScriptUrl}${appsScriptUrl.includes('?') ? '&' : '?'}action=ping`, { redirect: 'follow' }).catch(() => {}); } catch (e) {}
+            }, []);
 
             useEffect(() => {
                 try {
@@ -1157,14 +1190,13 @@
                                     </div>
                                 ) : feeMatrix && (
                                     <div className="glass-card rounded-2xl overflow-hidden">
-                                        <div className="px-3 py-2 bg-rose-50/60 border-b border-rose-100 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                                            <span>Lớp {feeTab}: ô trắng = chưa đóng, bấm để xác nhận. Ô xanh = đã đóng, bấm để sửa ngày hoặc hoàn tác.</span>
-                                            {(feeMatrix.hidden > 0 || showOldPaid) && (
-                                                <button onClick={() => setShowOldPaid(v => !v)} className="px-2.5 py-1 bg-white rounded-lg">{showOldPaid ? 'Ẩn khóa cũ đã đóng đủ' : `Hiện ${feeMatrix.hidden} khóa cũ đã đóng đủ`}</button>
-                                            )}
-                                        </div>
+                                        {(feeMatrix.hidden > 0 || showOldPaid) && (
+                                            <div className="px-3 py-2 bg-rose-50/60 border-b border-rose-100 flex justify-end">
+                                                <button onClick={() => setShowOldPaid(v => !v)} className="px-3 py-1.5 bg-white rounded-lg text-xs font-bold">{showOldPaid ? 'Ẩn khóa cũ đã đóng đủ' : `Hiện ${feeMatrix.hidden} khóa cũ đã đóng đủ`}</button>
+                                            </div>
+                                        )}
                                         <div className="overflow-x-auto custom-scrollbar">
-                                            <table className="fee-table border-collapse text-sm">
+                                            <table className="fee-table text-sm" style={{ minWidth: 260 + feeMatrix.cols.length * 100 + 84 }}>
                                                 <thead>
                                                     <tr>
                                                         <th>Học sinh</th>
@@ -1175,7 +1207,7 @@
                                                 <tbody>
                                                     {feeMatrix.rows.map(s => (
                                                         <tr key={s.id} data-testid="matrix-row">
-                                                            <td><b className="text-[13px]">{s.name}</b> <span className="text-[10px] text-red-600 font-bold">{s.id}</span>{s.owedCount > 0 && <span className="ml-1 text-[10px] font-extrabold text-red-600">nợ {s.owedCount}</span>}</td>
+                                                            <td><b>{s.name}</b><span className="text-xs text-red-600 font-bold">{s.id}</span>{s.owedCount > 0 && <span className="ml-2 text-xs font-extrabold text-red-600">nợ {s.owedCount} khóa</span>}</td>
                                                             {feeMatrix.cols.map(n => {
                                                                 const r = s.recs.find(x => x.class === feeTab && x.num === n);
                                                                 if (!r) return <td key={n} className="text-slate-300">–</td>;
@@ -1207,7 +1239,6 @@
                                                 <i className="fa-solid fa-clipboard-user text-red-600"></i>
                                                 <span>Sổ Điểm Danh & Tiến Độ Khóa Học</span>
                                             </h2>
-                                            <p className="text-xs text-slate-500 mt-1">Số buổi theo từng khóa. Bấm vào ô để điểm danh. Có thể đổi ngày học cho từng buổi nếu có học bù hoặc thay đổi lịch.</p>
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-2">
@@ -1263,7 +1294,6 @@
                                     </div>
 
                                     <div className="border-t pt-3 border-rose-100">
-                                        <p className="text-xs font-bold text-slate-600 mb-2"><i className="fa-solid fa-calendar-days mr-1 text-red-600"></i> Chọn buổi học và điều chỉnh ngày học (Click vào ngày để đổi lịch/học bù):</p>
                                         <div className="flex items-center space-x-3 overflow-x-auto pb-2 custom-scrollbar">
                                             {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(sessionNum => {
                                                 const isActive = attendanceSession === sessionNum;
@@ -1295,7 +1325,7 @@
                                         <span className="text-red-600">Tổng số học sinh: {attendanceStudentsList.length} em</span>
                                     </div>
                                     <div className="overflow-x-auto custom-scrollbar">
-                                        <table className="att-table border-collapse text-sm">
+                                        <table className="att-table text-sm" style={{ minWidth: 260 + maxSessionsCount * 72 }}>
                                             <thead>
                                                 <tr>
                                                     <th>Học sinh</th>
@@ -1311,7 +1341,7 @@
                                                     <tr><td colSpan={maxSessionsCount + 1}>Không có học sinh trong khóa này.</td></tr>
                                                 ) : attendanceStudentsList.map(st => (
                                                     <tr key={st.id}>
-                                                        <td title={`${st.name} (${st.id})`}><b>{st.name}</b><span className="text-[10px] text-red-600 font-bold">{st.id}</span></td>
+                                                        <td title={`${st.name} (${st.id})`}><b>{st.name}</b><span className="text-xs text-red-600 font-bold">{st.id}</span></td>
                                                         {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(n => {
                                                             const rec = attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${n}`] || {};
                                                             const look = ATT_STYLE[rec.status];
@@ -1321,7 +1351,7 @@
                                                                     <button onClick={() => openAttendanceCell(st, n)} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : 'Chưa điểm danh', extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : 'Chưa điểm danh'}`}>
                                                                         {look ? <i className={`fa-solid ${look.icon}`}></i> : '•'}
                                                                     </button>
-                                                                    {(rec.score || extra) && <div className="text-[10px] text-slate-500 leading-none mt-0.5">{rec.score ? `${rec.score}đ` : ''}{extra ? ' ✎' : ''}</div>}
+                                                                    {(rec.score || extra) && <div className="text-[11px] text-slate-500 leading-none mt-1">{rec.score ? `${rec.score}đ` : ''}{extra ? ' ✎' : ''}</div>}
                                                                 </td>
                                                             );
                                                         })}

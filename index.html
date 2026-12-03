@@ -516,10 +516,36 @@
 
             const handleSessionDateChange = (sessionNum, newDate) => {
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return;
-                const customKey = `${selectedCourseForAttendance}_${sessionNum}`;
-                setSessionCustomDates(prev => ({ ...prev, [customKey]: newDate }));
-                syncToGoogleSheets('SET_SESSION_DATE', { course: selectedCourseForAttendance, session: sessionNum, date: newDate });
-                showToast(`Đã đổi ngày Buổi ${sessionNum} thành ${toVNDate(newDate)}!`);
+                const course = selectedCourseForAttendance;
+                // Ngày thực tế của mọi buổi sau khi đổi (lưu cố định để các buổi khác không bị lệch)
+                const all = Array.from({ length: maxSessionsCount }, (_, i) => i + 1)
+                    .map(n => ({ session: n, date: n === sessionNum ? newDate : getSessionDate(course, n) }));
+                const ds = all.map(x => x.date).sort();
+                const range = `${toVNDate(ds[0])} - ${toVNDate(ds[ds.length - 1])}`;
+                const re = /\d{1,2}\/\d{1,2}\/\d{4}\s*-\s*\d{1,2}\/\d{1,2}\/\d{4}/;
+                setSessionCustomDates(prev => {
+                    const next = { ...prev };
+                    all.forEach(x => { next[`${course}_${x.session}`] = x.date; });
+                    return next;
+                });
+                setStudents(prev => prev.map(s => (s.course === course && re.test(s.schedule || '')) ? { ...s, schedule: s.schedule.replace(re, range) } : s));
+                syncToGoogleSheets('SET_SESSION_DATE', { course, session: sessionNum, date: newDate, all });
+                showToast(`Đã đổi ngày Buổi ${sessionNum} thành ${toVNDate(newDate)}. Khóa học: ${range}`);
+            };
+
+            // Ngày bắt đầu / kết thúc THỰC TẾ của khóa: sớm nhất và muộn nhất trong các buổi (đã tính cả buổi dời, học bù)
+            const courseSpan = (course, className) => {
+                const row = students.find(s => s.course === course && s.schedule);
+                const schedule = row ? row.schedule : '';
+                if (!schedule) return { start: '', end: '' };
+                const n = parseSessionCount(schedule, className);
+                const ds = Array.from({ length: n }, (_, i) => computeSessionDate(schedule, sessionCustomDates, course, i + 1, className)).filter(Boolean).sort();
+                const short = (iso) => toVNDate(iso).slice(0, 5);
+                return { start: ds.length ? short(ds[0]) : '', end: ds.length ? short(ds[ds.length - 1]) : '' };
+            };
+            const spanText = (course, className) => {
+                const sp = courseSpan(course, className);
+                return sp.start ? `${sp.start} → ${sp.end}` : '';
             };
 
             // ===== HỌC PHÍ =====
@@ -557,13 +583,11 @@
                 const cols = showOldPaid ? all : all.filter(n => !fullyPaid.includes(n));
                 const info = {};
                 all.forEach(n => {
-                    const withSched = nums[n].find(r => r.schedule);
-                    const parts = withSched ? String(withSched.schedule).split(' - ') : [];
-                    const short = (iso) => iso ? toVNDate(iso).replace(/^(\d{2}\/\d{2}\/)\d{2}(\d{2})$/, '$1$2') : '';
-                    info[n] = { start: short(parseVNDate(parts[0])), end: short(parts.length > 1 ? parseVNDate(parts[1]) : '') };
+                    const r0 = nums[n][0];
+                    info[n] = courseSpan(r0.course, r0.class);
                 });
                 return { rows, cols, hidden: fullyPaid.length, info };
-            }, [feeStudents, feeTab, showOldPaid]);
+            }, [feeStudents, feeTab, showOldPaid, students, sessionCustomDates]);
 
             const checkReport = useMemo(() => {
                 const mismatch = students.filter(s => s.rawClass && s.rawClass !== s.class);
@@ -1196,7 +1220,7 @@
                                                     <p className="font-extrabold text-sm text-slate-800">{s.name} <span className="text-[11px] text-red-600">{s.id}</span> <span className="ml-1 px-1.5 py-0.5 bg-red-600 text-white rounded-md text-[11px]">nợ {s.owedCount} khóa</span></p>
                                                     <div className="flex flex-wrap gap-1.5 mt-1">
                                                         {s.owed.map(r => (
-                                                            <button key={r.course} onClick={() => openPayDialog(s, r)} title="Bấm để ghi đã đóng" className="px-2 py-0.5 bg-white rounded-lg text-[11px] font-bold">{r.course}</button>
+                                                            <button key={r.course} onClick={() => openPayDialog(s, r)} title="Bấm để ghi đã đóng" className="px-2 py-0.5 bg-white rounded-lg text-[11px] font-bold">{r.course}{spanText(r.course, r.class) && <span className="font-semibold text-slate-500"> · {spanText(r.course, r.class)}</span>}</button>
                                                         ))}
                                                     </div>
                                                 </div>
@@ -1449,7 +1473,7 @@
                                         {owed.map(r => (
                                             <label key={r.course} className="flex items-center gap-2 font-semibold">
                                                 <input type="checkbox" checked={payDialog.picked.includes(r.course)} onChange={() => toggle(r.course)} className="w-4 h-4" />
-                                                {r.course}
+                                                {r.course}{spanText(r.course, r.class) && <span className="text-xs font-medium text-slate-500">({spanText(r.course, r.class)})</span>}
                                             </label>
                                         ))}
                                     </div>

@@ -154,6 +154,14 @@
             A: { color: '#dc2626', icon: 'fa-xmark', label: 'Vắng không phép' }
         };
 
+        const hwKind = (hw) => { const v = String(hw || '').trim().toLowerCase(); if (!v) return ''; if (v === 'done' || v === 'đủ' || v === '100') return 'D'; if (v === 'chưa làm' || v === '0') return 'N'; return 'H'; };
+        const HW_STYLE = {
+            D: { color: '#15803d', text: '✓', label: 'Làm đủ bài' },
+            H: { color: '#f59e0b', text: '½', label: 'Làm 1 phần' },
+            N: { color: '#dc2626', text: '✕', label: 'Chưa làm' }
+        };
+        const HW_NEXT = { '': 'Done', D: '50', H: 'Chưa làm', N: '' };
+
         function App() {
             const [viewMode, setViewMode] = useState('lookup'); 
             const [isTeacherLoggedIn, setIsTeacherLoggedIn] = useState(false);
@@ -230,6 +238,7 @@
             const [editPaid, setEditPaid] = useState(null);     // { id, name, course, date }
             const [showCheck, setShowCheck] = useState(false);
             const [lastBulk, setLastBulk] = useState(null);
+            const [trackMode, setTrackMode] = useState('att');
             const [bill, setBill] = useState(null);   // { name, id, class, date, courses:[{course,span,amount}], total, owedLeft, undo:[{id,course}] }
             const saveTimers = React.useRef({});
             const pressTimer = React.useRef(null);
@@ -770,10 +779,17 @@
                 if (q) runLookup(q);
             };
 
+            const transferMemo = (stList, studentInfo) => {
+                const nums = [...new Set(stList.filter(s => (Number(s.totalFee) || 0) - (Number(s.paidFee) || 0) > 0).map(s => courseNumber(s.course)).filter(n => n > 0))].sort((a, b) => a - b);
+                return `ROX ${studentInfo.id}${nums.map(n => ' K' + n).join('')}`;
+            };
+            const copyMemo = (text) => {
+                try { navigator.clipboard.writeText(text).then(() => showToast('Đã copy nội dung chuyển khoản.'), () => showToast('Không copy được, hãy chép tay.', 'error')); } catch (e) { showToast('Không copy được, hãy chép tay.', 'error'); }
+            };
             const getDynamicVietQR = (stList, studentInfo) => {
                 const totalDebt = stList.reduce((sum, s) => sum + Math.max(0, (Number(s.totalFee) || 0) - (Number(s.paidFee) || 0)), 0);
                 if (totalDebt <= 0) return null;
-                const memo = `HP ${studentInfo.id} ${studentInfo.name}`;
+                const memo = transferMemo(stList, studentInfo);
                 return `https://img.vietqr.io/image/TCB-19073843007013-compact2.png?amount=${totalDebt}&addInfo=${encodeURIComponent(memo)}&accountName=${encodeURIComponent("NGUYEN MINH HAN")}`;
             };
 
@@ -806,7 +822,8 @@
                 let rec;
                 setAttendanceRecords(prev => {
                     const old = prev[key] || {};
-                    rec = { ...old, studentId: st.id, course, session: sessionNum, date: getSessionDate(course, sessionNum), status: NEXT_STATUS[old.status || ''] };
+                    rec = { ...old, studentId: st.id, course, session: sessionNum, date: getSessionDate(course, sessionNum) };
+                    if (trackMode === 'hw') rec.hw = HW_NEXT[hwKind(old.hw)]; else rec.status = NEXT_STATUS[old.status || ''];
                     return { ...prev, [key]: rec };
                 });
                 // gom nhiều lần bấm liên tiếp thành 1 lần lưu (chỉ lưu kết quả cuối)
@@ -859,6 +876,35 @@
                 for (let i = 0; i < after.length; i += 100) syncToGoogleSheets('UPDATE_ATTENDANCE_BATCH', { items: after.slice(i, i + 100) });
                 showToast(`Đã điểm danh có mặt cho ${empty.length} em. Bấm "Hoàn tác" nếu nhầm.`);
             };
+
+            const markAllHw = () => {
+                const empty = attendanceStudentsList.filter(st => !String((attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${attendanceSession}`] || {}).hw || '').trim());
+                if (!empty.length) { showToast('Buổi này ai cũng đã được ghi bài tập rồi.', 'error'); return; }
+                if (!confirm(`Ghi LÀM ĐỦ BÀI TẬP cho ${empty.length} em chưa kiểm tra ở Buổi ${attendanceSession}? (Em đã ghi sẽ không bị đổi.)`)) return;
+                const date = getSessionDate(selectedCourseForAttendance, attendanceSession);
+                const before = [], after = [], next = {};
+                empty.forEach(st => {
+                    const key = `${st.id}_${selectedCourseForAttendance}_Buổi_${attendanceSession}`;
+                    const prev = attendanceRecords[key] || {};
+                    const base = { studentId: st.id, course: selectedCourseForAttendance, session: attendanceSession, date, status: prev.status || '', score: prev.score || '', note: prev.note || '' };
+                    before.push({ ...base, hw: '' }); after.push({ ...base, hw: 'Done' });
+                    next[key] = { ...prev, ...base, hw: 'Done' };
+                });
+                setAttendanceRecords(prev => ({ ...prev, ...next }));
+                setLastBulk({ items: before, label: `bài tập Buổi ${attendanceSession} (${selectedCourseForAttendance})`, session: attendanceSession, course: selectedCourseForAttendance });
+                for (let i = 0; i < after.length; i += 100) syncToGoogleSheets('UPDATE_ATTENDANCE_BATCH', { items: after.slice(i, i + 100) });
+                showToast(`Đã ghi làm đủ bài tập cho ${empty.length} em. Bấm "Hoàn tác" nếu nhầm.`);
+            };
+
+            const hwSummary = useMemo(() => {
+                const r = { done: 0, part: 0, none: 0, pending: 0, total: 0 };
+                attendanceStudentsList.forEach(st => {
+                    r.total++;
+                    const k = hwKind((attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${attendanceSession}`] || {}).hw);
+                    if (k === 'D') r.done++; else if (k === 'H') r.part++; else if (k === 'N') r.none++; else r.pending++;
+                });
+                return r;
+            }, [attendanceStudentsList, attendanceRecords, selectedCourseForAttendance, attendanceSession]);
 
             const undoBulk = () => {
                 if (!lastBulk) return;
@@ -1099,7 +1145,7 @@
 
                     <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
                         {viewMode === 'lookup' ? (
-                            <div className="max-w-2xl mx-auto space-y-6 pt-4">
+                            <div className={`${hasSearched && lookupPick.length === 0 && lookupResult.length > 0 ? 'max-w-6xl' : 'max-w-2xl'} mx-auto space-y-6 pt-4`}>
                                 <div className="glass-card rounded-3xl p-6 sm:p-10 shadow-xl text-center border border-rose-200/80">
                                     <div className="w-20 h-20 bg-rose-100 text-red-600 rounded-3xl flex items-center justify-center text-3xl mx-auto mb-4 shadow-inner">
                                         <i className="fa-solid fa-magnifying-glass"></i>
@@ -1130,22 +1176,22 @@
                                             const totalDebt = lookupResult.reduce((sum, s) => sum + Math.max(0, (Number(s.totalFee) || 0) - (Number(s.paidFee) || 0)), 0);
                                             const qrCodeUrl = getDynamicVietQR(lookupResult, first);
 
-                                            return (
-                                                <div className="glass-card rounded-3xl p-6 shadow-lg space-y-5 animate-scaleUp border border-rose-200">
-                                                    <div className="flex justify-between items-center border-b pb-4 border-slate-100">
-                                                        <div>
-                                                            <span className="bg-rose-100 text-red-700 text-xs font-extrabold px-2.5 py-1 rounded-lg">MÃ HS: {first.id}</span>
-                                                            <h3 className="text-xl font-bold text-slate-800 mt-1.5">{first.name}</h3>
-                                                            <p className="text-xs text-slate-500 font-medium">Lớp: {first.class}</p>
+            return (
+                                                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px] gap-5 items-start animate-scaleUp">
+                                                    <div className="glass-card rounded-3xl p-6 shadow-lg space-y-5 border border-rose-200">
+                                                        <div className="flex justify-between items-start gap-3 border-b pb-4 border-slate-100">
+                                                            <div>
+                                                                <span className="bg-rose-100 text-red-700 text-xs font-extrabold px-2.5 py-1 rounded-lg">MÃ HS: {first.id}</span>
+                                                                <h3 className="text-2xl font-extrabold text-slate-800 mt-1.5">{first.name}</h3>
+                                                                <p className="text-sm text-slate-500 font-medium">Lớp: {first.class}</p>
+                                                            </div>
+                                                            <div className="text-right">
+                                                                <p className="text-[11px] text-slate-400 font-bold uppercase">Tổng nợ hiện tại</p>
+                                                                <p className="text-3xl font-extrabold text-rose-600" data-testid="lk-debt">{formatVND(totalDebt)}</p>
+                                                            </div>
                                                         </div>
-                                                        <div className="text-right">
-                                                            <p className="text-xs text-slate-400 font-medium">Tổng nợ</p>
-                                                            <p className="text-lg font-extrabold text-rose-600">{formatVND(totalDebt)}</p>
-                                                        </div>
-                                                    </div>
-
-                                                    <div className="space-y-3">
-                                                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Chi tiết các khóa học (Bấm vào khóa để xem chi tiết từng buổi):</h4>
+                                                        <div className="space-y-3">
+                                                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Chi tiết các khóa học (bấm vào khóa để xem từng buổi):</h4>
                                                         {lookupResult.map((st, idx) => {
                                                             const debt = Math.max(0, (Number(st.totalFee) || 0) - (Number(st.paidFee) || 0));
                                                             const isDone = debt <= 0;
@@ -1187,28 +1233,29 @@
                                                                                 <span className="text-[11px] text-slate-400 font-semibold">Cập nhật realtime</span>
                                                                             </div>
 
-                                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                                                                                 {Array.from({ length: sessionCount }, (_, i) => i + 1).map(sNum => {
                                                                                     const recordKey = `${st.id}_${st.course}_Buổi_${sNum}`;
                                                                                     const rec = lookupAttendance[recordKey] || {};
                                                                                     const sessionDate = computeSessionDate(st.schedule, lookupDates, st.course, sNum, st.class);
 
+                                                                                    const hk = hwKind(rec.hw);
                                                                                     let statusBadge = <span className="text-slate-400 italic">Chưa điểm danh</span>;
-                                                                                    if (rec.status === 'P') statusBadge = <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded text-[10px] font-bold">✓ Có đi học</span>;
-                                                                                    else if (rec.status === 'E') statusBadge = <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded text-[10px] font-bold">Vắng có phép</span>;
-                                                                                    else if (rec.status === 'A') statusBadge = <span className="bg-rose-100 text-rose-800 px-2 py-0.5 rounded text-[10px] font-bold">✗ Vắng không phép</span>;
+                                                                                    if (rec.status === 'P') statusBadge = <span className="text-emerald-700 font-bold">✓ Có mặt</span>;
+                                                                                    else if (rec.status === 'E') statusBadge = <span className="text-blue-700 font-bold">Vắng có phép</span>;
+                                                                                    else if (rec.status === 'A') statusBadge = <span className="text-rose-700 font-bold">✗ Vắng không phép</span>;
+                                                                                    let hwBadge = <span className="text-slate-400 italic">Chưa kiểm tra</span>;
+                                                                                    if (hk === 'D') hwBadge = <span className="text-amber-600 font-bold">★ Đủ HW</span>;
+                                                                                    else if (hk === 'H') hwBadge = <span className="text-amber-600 font-bold">½ Làm 1 phần{/^\d+$/.test(String(rec.hw).trim()) ? ` (${String(rec.hw).trim()}%)` : ''}</span>;
+                                                                                    else if (hk === 'N') hwBadge = <span className="text-rose-700 font-bold">✕ Chưa làm</span>;
 
                                                                                     return (
-                                                                                        <div key={sNum} className="p-2.5 bg-rose-50/30 rounded-xl border border-rose-100 text-xs space-y-1">
-                                                                                            <div className="flex justify-between items-center font-bold">
-                                                                                                <span className="text-red-700">Buổi {sNum} ({sessionDate.split('-').reverse().slice(0,2).join('/')})</span>
-                                                                                                {statusBadge}
-                                                                                            </div>
-                                                                                            <div className="text-slate-600 text-[11px] space-y-0.5">
-                                                                                                <p><b>Bài tập (HW):</b> {rec.hw ? <span className="font-bold text-blue-700">{rec.hw}</span> : <span className="text-slate-400">Chưa ghi nhận</span>}</p>
-                                                                                                <p><b>Điểm kiểm tra:</b> {rec.score ? <span className="font-extrabold text-emerald-700">{rec.score} điểm</span> : <span className="text-slate-400">Chưa có</span>}</p>
-                                                                                                {rec.note && <p className="text-slate-500 italic">Ghi chú: {rec.note}</p>}
-                                                                                            </div>
+                                                                                        <div key={sNum} className="p-2.5 bg-white rounded-xl border border-slate-200 text-xs text-center space-y-1" data-testid={`lk-s${sNum}`}>
+                                                                                            <div className="font-bold text-slate-600">Buổi {sNum} <span className="text-slate-400 font-medium">({sessionDate.split('-').reverse().slice(0,2).join('/')})</span></div>
+                                                                                            <div data-role="att">{statusBadge}</div>
+                                                                                            <div data-role="hw">{hwBadge}</div>
+                                                                                            {rec.score ? <div className="text-emerald-700 font-extrabold">Điểm: {rec.score}</div> : null}
+                                                                                            {rec.note && <div className="text-slate-500 italic">{rec.note}</div>}
                                                                                         </div>
                                                                                     );
                                                                                 })}
@@ -1218,21 +1265,38 @@
                                                                 </div>
                                                             );
                                                         })}
+                                                        </div>
                                                     </div>
 
-                                                    {totalDebt > 0 && qrCodeUrl && (
-                                                        <div className="rox-gradient text-white rounded-3xl p-5 shadow-xl flex flex-col sm:flex-row items-center gap-5 mt-4">
-                                                            <div className="bg-white p-2.5 rounded-2xl shrink-0 shadow-md">
-                                                                <img src={qrCodeUrl} alt="VietQR" className="w-44 h-44 object-contain rounded-xl" />
+                                                    {totalDebt > 0 && qrCodeUrl ? (
+                                                        <div className="rox-gradient text-white rounded-3xl p-5 shadow-xl space-y-4 text-center lg:sticky lg:top-4" data-testid="qr-panel">
+                                                            <span className="bg-white/20 text-white px-3 py-1 rounded-full text-xs font-bold inline-block"><i className="fa-solid fa-bolt mr-1"></i>Chuyển khoản VietQR tự động</span>
+                                                            <div>
+                                                                <h4 className="text-2xl font-extrabold">ROX THPT</h4>
+                                                                <p className="text-rose-100 text-xs">Quét mã bằng ứng dụng Ngân hàng hoặc Ví điện tử</p>
                                                             </div>
-                                                            <div className="space-y-1.5 text-xs text-center sm:text-left">
-                                                                <span className="bg-white/20 text-white px-2.5 py-1 rounded-md font-bold inline-block">Chuyển khoản VietQR Tự Động</span>
-                                                                <h4 className="text-base font-bold text-white">ROX THPT</h4>
-                                                                <p className="text-rose-100">Chủ TK: <b className="text-white text-sm">NGUYEN MINH HAN</b></p>
-                                                                <p className="text-rose-100">Ngân hàng: <b>Techcombank</b></p>
-                                                                <p className="text-rose-100">Số TK: <b className="text-amber-300 font-mono text-base tracking-wider">1907 3843 0070 13</b></p>
-                                                                <p className="text-rose-100">Nội dung CK: <b className="text-amber-200">HP {first.id} {first.name}</b></p>
+                                                            <div className="bg-white p-3 rounded-2xl inline-block shadow-md">
+                                                                <img src={qrCodeUrl} alt="VietQR" className="w-56 h-56 object-contain rounded-xl" />
                                                             </div>
+                                                            <div className="bg-black/20 rounded-2xl p-4 text-sm text-left space-y-2">
+                                                                <div className="flex justify-between gap-3"><span className="text-rose-100">Chủ TK:</span><b>NGUYEN MINH HAN</b></div>
+                                                                <div className="flex justify-between gap-3"><span className="text-rose-100">Ngân hàng:</span><b>Techcombank</b></div>
+                                                                <div className="flex justify-between gap-3"><span className="text-rose-100">Số TK:</span><b className="font-mono tracking-wider">1907 3843 0070 13</b></div>
+                                                                <div className="flex justify-between gap-3 border-t border-white/20 pt-2"><span className="text-rose-100">Số tiền nợ ({lookupResult.filter(x => (Number(x.totalFee) || 0) - (Number(x.paidFee) || 0) > 0).length} khóa):</span><b className="text-amber-300 text-lg">{formatVND(totalDebt)}</b></div>
+                                                            </div>
+                                                            <div className="bg-black/20 rounded-2xl p-3 flex items-center justify-between gap-3 text-left">
+                                                                <div className="min-w-0">
+                                                                    <p className="text-[10px] font-bold uppercase text-rose-100">Nội dung chuyển khoản</p>
+                                                                    <p className="font-mono font-bold text-amber-200 break-words" data-testid="memo">{transferMemo(lookupResult, first)}</p>
+                                                                </div>
+                                                                <button type="button" data-testid="copy-memo" onClick={() => copyMemo(transferMemo(lookupResult, first))} className="px-4 py-2 bg-white text-red-700 rounded-xl text-xs font-extrabold shrink-0">Copy</button>
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <div className="bg-emerald-600 text-white rounded-3xl p-6 shadow-xl text-center space-y-2" data-testid="paid-panel">
+                                                            <i className="fa-solid fa-circle-check text-4xl"></i>
+                                                            <h4 className="text-xl font-extrabold">Đã đóng đủ học phí</h4>
+                                                            <p className="text-emerald-100 text-sm">Hiện không còn khóa nào chưa đóng. Cảm ơn phụ huynh!</p>
                                                         </div>
                                                     )}
                                                 </div>
@@ -1377,6 +1441,13 @@
 
                                         <div className="flex flex-wrap items-center gap-2">
                                             <div>
+                                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Chế độ theo dõi</label>
+                                                <div className="flex gap-1 p-1 bg-slate-100 rounded-xl" data-testid="track-mode">
+                                                    <button type="button" data-mode="att" onClick={() => setTrackMode('att')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${trackMode === 'att' ? 'bg-white text-emerald-700 shadow' : 'text-slate-500'}`} style={{ boxShadow: trackMode === 'att' ? undefined : 'none' }}><i className="fa-solid fa-user-check mr-1"></i>Điểm danh</button>
+                                                    <button type="button" data-mode="hw" onClick={() => setTrackMode('hw')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${trackMode === 'hw' ? 'bg-amber-500 text-white shadow' : 'text-slate-500'}`} style={{ boxShadow: trackMode === 'hw' ? undefined : 'none' }}><i className="fa-solid fa-book-open mr-1"></i>Bài tập (HW)</button>
+                                                </div>
+                                            </div>
+                                            <div>
                                                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Chọn Lớp</label>
                                                 <select value={attendanceClassFilter} onChange={(e) => setAttendanceClassFilter(e.target.value)} className="py-2 px-3 text-sm bg-slate-50 border border-slate-200 rounded-xl font-bold text-red-700">
                                                     {classOptions.filter(c => c !== 'ALL').map(c => <option key={c} value={c}>Lớp {c}</option>)}
@@ -1405,11 +1476,12 @@
                                         </div>
                                     </div>
 
-                                    {/* THỐNG KÊ ĐIỂM DANH RIÊNG CHO BUỔI ĐANG CHỌN */}
-                                    <div className="bg-slate-50 p-3 rounded-2xl border border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                                    {/* THỐNG KÊ RIÊNG CHO BUỔI ĐANG CHỌN */}
+                                    <div className="bg-slate-50 p-3 rounded-2xl border border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2" data-testid="stats-box">
+                                        {trackMode === 'att' ? (
                                         <div>
                                             <h4 className="text-xs font-extrabold uppercase text-slate-700">
-                                                Thống kê <span className="text-red-600">Buổi {attendanceSession}</span> ({selectedCourseForAttendance}):
+                                                Điểm danh <span className="text-red-600">Buổi {attendanceSession}</span> ({selectedCourseForAttendance}):
                                             </h4>
                                             <p className="text-xs text-slate-600 mt-1">
                                                 Đi học: <b className="text-emerald-600">{sessionSummary.present}/{sessionSummary.total}</b> em | 
@@ -1418,8 +1490,23 @@
                                                 {sessionSummary.unrecorded > 0 && <span className="text-slate-400 font-medium"> | Chưa điểm danh: {sessionSummary.unrecorded} em</span>}
                                             </p>
                                         </div>
+                                        ) : (
+                                        <div>
+                                            <h4 className="text-xs font-extrabold uppercase text-slate-700">
+                                                Bài tập <span className="text-amber-600">Buổi {attendanceSession}</span> ({selectedCourseForAttendance}):
+                                            </h4>
+                                            <p className="text-xs text-slate-600 mt-1" data-testid="hw-stats">
+                                                Làm đủ: <b className="text-emerald-600">{hwSummary.done}/{hwSummary.total}</b> em | 
+                                                Làm 1 phần: <b className="text-amber-600">{hwSummary.part}</b> em | 
+                                                Chưa làm: <b className="text-rose-600">{hwSummary.none}</b> em | 
+                                                Chưa kiểm tra: <b className="text-slate-700">{hwSummary.pending}</b> em
+                                            </p>
+                                        </div>
+                                        )}
                                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                            <button onClick={markAllPresent} disabled={!attendanceStudentsList.length} className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold disabled:opacity-40"><i className="fa-solid fa-check-double mr-1"></i>Cả lớp có mặt</button>
+                                            {trackMode === 'att'
+                                                ? <button onClick={markAllPresent} disabled={!attendanceStudentsList.length} className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold disabled:opacity-40"><i className="fa-solid fa-check-double mr-1"></i>Cả lớp có mặt</button>
+                                                : <button onClick={markAllHw} disabled={!attendanceStudentsList.length} className="px-3 py-1.5 bg-amber-500 text-white rounded-xl text-xs font-bold disabled:opacity-40"><i className="fa-solid fa-book-open mr-1"></i>Cả lớp làm đủ</button>}
                                             {lastBulk && <button onClick={undoBulk} className="px-3 py-1.5 bg-white text-slate-800 rounded-xl text-xs font-bold"><i className="fa-solid fa-rotate-left mr-1"></i>Hoàn tác ({lastBulk.items.length} em)</button>}
                                             <div className="bg-white px-3 py-1.5 rounded-xl border border-rose-100 text-xs text-slate-700">
                                                 Điểm Test TB: <b className="text-blue-600 font-extrabold">{sessionSummary.avgScore}</b>
@@ -1455,7 +1542,7 @@
 
                                 <div className="glass-card rounded-2xl shadow-sm overflow-hidden border border-rose-200">
                                     <div className="px-3 py-2 bg-rose-50/50 border-b border-rose-100 flex flex-col sm:flex-row justify-between items-start sm:items-center text-xs font-bold text-slate-700 gap-1">
-                                        <span>Khóa: {selectedCourseForAttendance} — Đang điểm danh <b>Buổi {attendanceSession}</b> (Ngày: <span className="text-red-600 font-extrabold">{getSessionDate(selectedCourseForAttendance, attendanceSession)}</span>)</span>
+                                        <span>Khóa: {selectedCourseForAttendance} — Đang theo dõi {trackMode === 'att' ? 'điểm danh' : 'bài tập'} <b>Buổi {attendanceSession}</b> (Ngày: <span className="text-red-600 font-extrabold">{getSessionDate(selectedCourseForAttendance, attendanceSession)}</span>)</span>
                                         <span className="text-red-600">Tổng số học sinh: {attendanceStudentsList.length} em</span>
                                     </div>
                                     <div className="overflow-x-auto custom-scrollbar">
@@ -1478,12 +1565,13 @@
                                                         <td title={`${st.name} (${st.id})`}><b>{st.name}</b><span className="text-xs text-red-600 font-bold">{st.id}</span></td>
                                                         {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(n => {
                                                             const rec = attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${n}`] || {};
-                                                            const look = ATT_STYLE[rec.status];
+                                                            const hk = hwKind(rec.hw);
+                                                            const look = trackMode === 'hw' ? (HW_STYLE[hk] ? { color: HW_STYLE[hk].color, text: HW_STYLE[hk].text, label: HW_STYLE[hk].label } : null) : ATT_STYLE[rec.status];
                                                             const extra = [rec.hw && `HW: ${rec.hw}`, rec.score && `Điểm: ${rec.score}`, rec.note].filter(Boolean).join(' · ');
                                                             return (
                                                                 <td key={n}>
-                                                                    <button onClick={() => clickCell(st, n)} onPointerDown={() => startPress(st, n)} onPointerUp={endPress} onPointerLeave={endPress} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : 'Chưa điểm danh', extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : 'Chưa điểm danh'}`}>
-                                                                        {look ? <i className={`fa-solid ${look.icon}`}></i> : '•'}
+                                                                    <button onClick={() => clickCell(st, n)} onPointerDown={() => startPress(st, n)} onPointerUp={endPress} onPointerLeave={endPress} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : (trackMode === 'hw' ? 'Chưa kiểm tra' : 'Chưa điểm danh'), extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : (trackMode === 'hw' ? 'Chưa kiểm tra' : 'Chưa điểm danh')}`}>
+                                                                        {look ? (look.icon ? <i className={`fa-solid ${look.icon}`}></i> : look.text) : '•'}
                                                                     </button>
                                                                     <div className="text-[11px] text-slate-500 leading-none mt-1 flex items-center justify-center gap-1">
                                                                         {rec.score ? <span>{rec.score}đ</span> : null}
@@ -1497,18 +1585,24 @@
                                             </tbody>
                                             <tfoot>
                                                 <tr>
-                                                    <td><b>Có đi học</b></td>
+                                                    <td><b>{trackMode === 'hw' ? 'Làm đủ bài' : 'Có đi học'}</b></td>
                                                     {Array.from({ length: maxSessionsCount }, (_, i) => i + 1).map(n => (
-                                                        <td key={n}>{attendanceStudentsList.filter(st => (attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${n}`] || {}).status === 'P').length}/{attendanceStudentsList.length}</td>
+                                                        <td key={n}>{attendanceStudentsList.filter(st => { const r = attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${n}`] || {}; return trackMode === 'hw' ? hwKind(r.hw) === 'D' : r.status === 'P'; }).length}/{attendanceStudentsList.length}</td>
                                                     ))}
                                                 </tr>
                                             </tfoot>
                                         </table>
                                     </div>
                                     <div className="p-3 flex flex-wrap gap-4 text-xs font-semibold">
-                                        {Object.values(ATT_STYLE).map(v => <span key={v.label}><i className={`fa-solid ${v.icon} text-white rounded p-1 mr-1`} style={{ background: v.color }}></i>{v.label}</span>)}
-                                        <span>• Chưa điểm danh</span>
-                                        <span className="text-slate-500">Bấm ô để đổi: Có mặt → Có phép → Không phép → Trống. Bấm ✎ (hoặc giữ ô) để nhập HW/điểm/ghi chú.</span>
+                                        {trackMode === 'att' ? (<>
+                                            {Object.values(ATT_STYLE).map(v => <span key={v.label}><i className={`fa-solid ${v.icon} text-white rounded p-1 mr-1`} style={{ background: v.color }}></i>{v.label}</span>)}
+                                            <span>• Chưa điểm danh</span>
+                                            <span className="text-slate-500">Bấm ô để đổi: Có mặt → Có phép → Không phép → Trống. Bấm ✎ (hoặc giữ ô) để nhập HW/điểm/ghi chú.</span>
+                                        </>) : (<>
+                                            {Object.values(HW_STYLE).map(v => <span key={v.label}><b className="text-white rounded px-1.5 py-0.5 mr-1" style={{ background: v.color }}>{v.text}</b>{v.label}</span>)}
+                                            <span>• Chưa kiểm tra</span>
+                                            <span className="text-slate-500">Bấm ô để đổi: Làm đủ → Làm 1 phần → Chưa làm → Trống. Bấm ✎ (hoặc giữ ô) để ghi % hoặc điểm.</span>
+                                        </>)}
                                     </div>
                                 </div>
                             </div>

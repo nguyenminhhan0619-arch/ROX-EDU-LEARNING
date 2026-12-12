@@ -9,6 +9,7 @@
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
@@ -229,6 +230,9 @@
             const [editPaid, setEditPaid] = useState(null);     // { id, name, course, date }
             const [showCheck, setShowCheck] = useState(false);
             const [lastBulk, setLastBulk] = useState(null);
+            const [bill, setBill] = useState(null);   // { name, id, class, date, courses:[{course,span,amount}], total, owedLeft, undo:[{id,course}] }
+            const saveTimers = React.useRef({});
+            const pressTimer = React.useRef(null);
 
             // Xóa dữ liệu học sinh cũ còn lưu trong trình duyệt từ các phiên bản trước
             useEffect(() => {
@@ -613,13 +617,73 @@
 
             const openPayDialog = (stu, rec) => setPayDialog({ id: stu.id, name: stu.name, course: rec.course, picked: [rec.course], date: todayISO() });
 
+            const buildBill = (stuId, courseNames, date) => {
+                const recs = students.filter(s => s.id === stuId);
+                const first = recs[0] || {};
+                const picked = courseNames.map(c => recs.find(s => s.course === c)).filter(Boolean);
+                const owedLeft = recs.filter(s => !courseNames.includes(s.course) && s.debtFee > 0).length;
+                return {
+                    id: stuId, name: first.name || '', class: first.class || '', date,
+                    courses: picked.map(r => ({ course: r.course, span: spanText(r.course, r.class), amount: Number(r.totalFee) || 0 })),
+                    total: picked.reduce((t, r) => t + (Number(r.totalFee) || 0), 0), owedLeft,
+                    undo: picked.map(r => ({ id: stuId, course: r.course }))
+                };
+            };
+
+            const openBillFor = (stuId, course) => {
+                const rec = students.find(s => s.id === stuId && s.course === course);
+                const date = (rec && rec.payDate) || todayISO();
+                const same = students.filter(s => s.id === stuId && s.debtFee <= 0 && s.payDate === date).map(s => s.course);
+                setBill(buildBill(stuId, same.length ? same : [course], date));
+            };
+
+            const undoFromBill = () => {
+                if (!bill) return;
+                if (!confirm(`Hoàn lại học phí: chuyển ${bill.courses.length} khóa của ${bill.name} về CHƯA ĐÓNG?`)) return;
+                applyPaid(bill.undo.map(u => ({ id: u.id, course: u.course, paid: false })));
+                showToast(`Đã hoàn lại học phí ${bill.courses.length} khóa của ${bill.name} (chưa đóng).`);
+                setBill(null);
+            };
+
+            const billCanvas = async () => {
+                const el = document.getElementById('bill-capture');
+                if (!el || !window.html2canvas) return null;
+                return await window.html2canvas(el, { scale: 3, backgroundColor: '#ffffff' });
+            };
+            const downloadBill = async () => {
+                const c = await billCanvas();
+                if (!c) { showToast('Chưa tải được công cụ tạo ảnh, hãy kiểm tra mạng rồi thử lại.', 'error'); return; }
+                const a = document.createElement('a');
+                a.href = c.toDataURL('image/png');
+                a.download = `Bill_${bill.id}_${bill.date}.png`;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                showToast('Đã tải ảnh bill PNG.');
+            };
+            const copyBill = async () => {
+                const c = await billCanvas();
+                if (!c) { showToast('Chưa tải được công cụ tạo ảnh, hãy kiểm tra mạng rồi thử lại.', 'error'); return; }
+                c.toBlob(async (blob) => {
+                    try {
+                        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                        showToast('Đã copy ảnh bill! Mở Zalo và dán (Ctrl+V).');
+                    } catch (e) {
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob); a.download = `Bill_${bill.id}_${bill.date}.png`;
+                        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                        showToast('Máy không cho copy ảnh, đã tải ảnh PNG về để gửi Zalo.');
+                    }
+                }, 'image/png');
+            };
+
             const confirmPay = () => {
                 if (!payDialog || !payDialog.picked.length) return;
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(payDialog.date)) { showToast('Vui lòng chọn ngày đóng!', 'error'); return; }
                 const items = payDialog.picked.map(c => ({ id: payDialog.id, course: c, paid: true, payDate: payDialog.date }));
+                const b = buildBill(payDialog.id, payDialog.picked, payDialog.date);
                 applyPaid(items);
                 showToast(`Đã ghi ${payDialog.name} đóng ${items.length} khóa (${toVNDate(payDialog.date)})`);
                 setPayDialog(null);
+                setBill(b);
             };
 
             const saveEditPaid = (undo) => {
@@ -733,6 +797,27 @@
             const attendanceStudentsList = useMemo(() => {
                 return students.filter(st => st.course === selectedCourseForAttendance);
             }, [students, selectedCourseForAttendance]);
+
+            const NEXT_STATUS = { '': 'P', P: 'E', E: 'A', A: '' };
+            const cycleAttendance = (st, sessionNum) => {
+                const course = selectedCourseForAttendance;
+                const key = `${st.id}_${course}_Buổi_${sessionNum}`;
+                setAttendanceSession(sessionNum);
+                let rec;
+                setAttendanceRecords(prev => {
+                    const old = prev[key] || {};
+                    rec = { ...old, studentId: st.id, course, session: sessionNum, date: getSessionDate(course, sessionNum), status: NEXT_STATUS[old.status || ''] };
+                    return { ...prev, [key]: rec };
+                });
+                // gom nhiều lần bấm liên tiếp thành 1 lần lưu (chỉ lưu kết quả cuối)
+                clearTimeout(saveTimers.current[key]);
+                saveTimers.current[key] = setTimeout(() => {
+                    setAttendanceRecords(cur => { syncToGoogleSheets('UPDATE_ATTENDANCE', cur[key]); return cur; });
+                }, 700);
+            };
+            const startPress = (st, n) => { clearTimeout(pressTimer.current); pressTimer.current = setTimeout(() => { pressTimer.current = 'long'; openAttendanceCell(st, n); }, 600); };
+            const endPress = () => { if (pressTimer.current !== 'long') clearTimeout(pressTimer.current); };
+            const clickCell = (st, n) => { if (pressTimer.current === 'long') { pressTimer.current = null; return; } cycleAttendance(st, n); };
 
             const openAttendanceCell = (st, sessionNum) => {
                 const rec = attendanceRecords[`${st.id}_${selectedCourseForAttendance}_Buổi_${sessionNum}`] || {};
@@ -1397,10 +1482,13 @@
                                                             const extra = [rec.hw && `HW: ${rec.hw}`, rec.score && `Điểm: ${rec.score}`, rec.note].filter(Boolean).join(' · ');
                                                             return (
                                                                 <td key={n}>
-                                                                    <button onClick={() => openAttendanceCell(st, n)} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : 'Chưa điểm danh', extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : 'Chưa điểm danh'}`}>
+                                                                    <button onClick={() => clickCell(st, n)} onPointerDown={() => startPress(st, n)} onPointerUp={endPress} onPointerLeave={endPress} className="att-mark" style={{ background: look ? look.color : '#fff', color: look ? '#fff' : '#94a3b8' }} title={[look ? look.label : 'Chưa điểm danh', extra].filter(Boolean).join(' · ')} aria-label={`${st.name}, buổi ${n}: ${look ? look.label : 'Chưa điểm danh'}`}>
                                                                         {look ? <i className={`fa-solid ${look.icon}`}></i> : '•'}
                                                                     </button>
-                                                                    {(rec.score || extra) && <div className="text-[11px] text-slate-500 leading-none mt-1">{rec.score ? `${rec.score}đ` : ''}{extra ? ' ✎' : ''}</div>}
+                                                                    <div className="text-[11px] text-slate-500 leading-none mt-1 flex items-center justify-center gap-1">
+                                                                        {rec.score ? <span>{rec.score}đ</span> : null}
+                                                                        <button type="button" data-edit="1" onClick={() => openAttendanceCell(st, n)} title="Nhập HW, điểm, ghi chú" aria-label="Nhập HW, điểm, ghi chú" style={{ border: 0, boxShadow: 'none', background: 'transparent', padding: 0, color: extra ? '#dc2626' : '#cbd5e1', fontSize: 13 }}>✎</button>
+                                                                    </div>
                                                                 </td>
                                                             );
                                                         })}
@@ -1420,6 +1508,7 @@
                                     <div className="p-3 flex flex-wrap gap-4 text-xs font-semibold">
                                         {Object.values(ATT_STYLE).map(v => <span key={v.label}><i className={`fa-solid ${v.icon} text-white rounded p-1 mr-1`} style={{ background: v.color }}></i>{v.label}</span>)}
                                         <span>• Chưa điểm danh</span>
+                                        <span className="text-slate-500">Bấm ô để đổi: Có mặt → Có phép → Không phép → Trống. Bấm ✎ (hoặc giữ ô) để nhập HW/điểm/ghi chú.</span>
                                     </div>
                                 </div>
                             </div>
@@ -1489,6 +1578,48 @@
                         );
                     })()}
 
+                    {bill && (
+                        <div className="fixed inset-0 z-[70] bg-slate-900/70 flex items-center justify-center p-4 overflow-y-auto">
+                            <div className="flex flex-col items-center gap-3" style={{ maxHeight: '96vh' }}>
+                                <div id="bill-capture" data-testid="bill" style={{ width: 360, background: '#fff', borderRadius: 18, overflow: 'hidden', fontFamily: 'Be Vietnam Pro, sans-serif', color: '#1f1720' }}>
+                                    <div style={{ height: 10, background: 'linear-gradient(90deg,#b91c1c,#dc2626,#991b1b)' }}></div>
+                                    <div style={{ padding: '16px 20px 8px', textAlign: 'center' }}>
+                                        <div style={{ display: 'inline-block', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: 999, padding: '3px 12px', fontSize: 12, fontWeight: 800 }}>ROX ENGLISH</div>
+                                        <div style={{ fontSize: 17, fontWeight: 800, marginTop: 8 }}>BIÊN LAI XÁC NHẬN HỌC PHÍ</div>
+                                        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>Mã: ROX-{bill.date.replace(/-/g, '')}-{bill.id}</div>
+                                        <div style={{ display: 'inline-block', marginTop: 10, border: '2px solid #15803d', color: '#15803d', borderRadius: 999, padding: '3px 14px', fontSize: 12, fontWeight: 800 }}>✓ ĐÃ THANH TOÁN</div>
+                                    </div>
+                                    <div style={{ margin: '8px 20px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, textAlign: 'center' }}>
+                                        <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>{bill.courses.length > 1 ? `TỔNG TIỀN ĐÃ NHẬN (${bill.courses.length} KHÓA)` : 'SỐ TIỀN ĐÃ NHẬN'}</div>
+                                        <div style={{ fontSize: 26, fontWeight: 800, color: '#15803d' }}>{formatVND(bill.total)}</div>
+                                    </div>
+                                    <div style={{ padding: '4px 20px', fontSize: 13 }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}><span style={{ color: '#64748b' }}>Học sinh</span><b>{bill.name}</b></div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}><span style={{ color: '#64748b' }}>Mã HS / Lớp</span><b>{bill.id} · Lớp {bill.class}</b></div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}><span style={{ color: '#64748b' }}>Ngày đóng</span><b style={{ color: '#15803d' }}>{toVNDate(bill.date)}</b></div>
+                                        <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: '#64748b' }}>Khóa đã đóng:</div>
+                                        {bill.courses.map(c => (
+                                            <div key={c.course} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 10, padding: '6px 10px', marginTop: 6 }}>
+                                                <div><div style={{ fontSize: 12, fontWeight: 800, color: '#b91c1c' }}>{c.course}</div>{c.span && <div style={{ fontSize: 11, color: '#475569' }}>Học {c.span}</div>}</div>
+                                                <div style={{ fontSize: 12, fontWeight: 800 }}>{formatVND(c.amount)}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div style={{ margin: '12px 20px', padding: '8px 12px', borderRadius: 10, fontSize: 12, background: bill.owedLeft ? '#fffbeb' : '#ecfdf5', border: `1px solid ${bill.owedLeft ? '#fde68a' : '#a7f3d0'}`, color: bill.owedLeft ? '#78350f' : '#065f46' }}>
+                                        {bill.owedLeft ? `Còn ${bill.owedLeft} khóa chưa đóng.` : 'Học sinh đã đóng đủ học phí các khóa hiện tại.'}
+                                    </div>
+                                    <div style={{ background: '#f8fafc', padding: '8px 20px', textAlign: 'center', fontSize: 11, fontWeight: 600, color: '#64748b' }}>Cảm ơn Quý phụ huynh và học sinh đã đồng hành cùng ROX!</div>
+                                </div>
+                                <div className="flex flex-wrap justify-center gap-2" style={{ width: 360, maxWidth: '100%' }}>
+                                    <button onClick={copyBill} className="px-3 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold" data-testid="copy-bill"><i className="fa-regular fa-copy mr-1"></i>Copy ảnh gửi Zalo</button>
+                                    <button onClick={downloadBill} className="px-3 py-2 bg-white rounded-xl text-xs font-bold"><i className="fa-solid fa-download mr-1"></i>Tải PNG</button>
+                                    <button onClick={undoFromBill} className="px-3 py-2 bg-white text-red-700 rounded-xl text-xs font-bold" data-testid="refund-bill"><i className="fa-solid fa-rotate-left mr-1"></i>Hoàn học phí lại</button>
+                                    <button onClick={() => setBill(null)} className="px-3 py-2 bg-slate-700 text-white rounded-xl text-xs font-bold">Đóng</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {editPaid && (
                         <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
                             <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 text-sm" role="dialog" aria-label="Sửa thông tin đã đóng">
@@ -1499,7 +1630,8 @@
                                 </label>
                                 <div className="flex flex-wrap justify-end gap-2">
                                     <button onClick={() => setEditPaid(null)} className="px-3 py-2 rounded-xl bg-white font-bold">Đóng</button>
-                                    <button onClick={() => saveEditPaid(true)} className="px-3 py-2 rounded-xl bg-white text-red-700 font-bold"><i className="fa-solid fa-rotate-left mr-1"></i>Chưa đóng (nhầm)</button>
+                                    <button onClick={() => { const e = editPaid; setEditPaid(null); openBillFor(e.id, e.course); }} className="px-3 py-2 rounded-xl bg-white font-bold" data-testid="open-bill"><i className="fa-solid fa-receipt mr-1"></i>Xem bill</button>
+                                    <button onClick={() => saveEditPaid(true)} className="px-3 py-2 rounded-xl bg-white text-red-700 font-bold" data-testid="refund-btn"><i className="fa-solid fa-rotate-left mr-1"></i>Hoàn học phí lại</button>
                                     <button onClick={() => saveEditPaid(false)} className="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">Lưu ngày</button>
                                 </div>
                             </div>
